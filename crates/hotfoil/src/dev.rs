@@ -6,7 +6,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use hotfoil_server::{DevServer, Publisher, Site};
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::event::ModifyKind;
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::project::{PUBLIC, Project, count};
 use crate::{complain, say};
@@ -128,8 +129,8 @@ impl Watch {
 
     /// Rebuilds after every change. Returns only if watching stops.
     fn rebuild(&mut self, publisher: &Publisher) {
-        while let Some(changed) = self.wait() {
-            self.forget(&changed);
+        while let Some(replaced) = self.wait() {
+            self.forget(&replaced);
             let (site, summary) = self.build();
             // Saving a file unchanged causes events too.
             if publisher.publish(site) {
@@ -139,22 +140,28 @@ impl Watch {
     }
 
     /// Waits for a change and for the events after it to settle. Returns the
-    /// paths in them, or `None` at the end.
+    /// paths that were created, removed or renamed, or `None` at the end.
     fn wait(&self) -> Option<Vec<PathBuf>> {
-        let mut changed = self.paths(self.events.recv().ok()?);
+        let mut replaced = self.replaced(self.events.recv().ok()?);
         let deadline = Instant::now() + LONGEST_WAIT;
         while Instant::now() < deadline {
             match self.events.recv_timeout(QUIET) {
-                Ok(event) => changed.extend(self.paths(event)),
+                Ok(event) => replaced.extend(self.replaced(event)),
                 Err(_) => break,
             }
         }
-        Some(changed)
+        Some(replaced)
     }
 
-    fn paths(&self, event: notify::Result<Event>) -> Vec<PathBuf> {
+    fn replaced(&self, event: notify::Result<Event>) -> Vec<PathBuf> {
         match event {
-            Ok(event) => event.paths,
+            // Windows reports a directory as modified when something in it
+            // changes, or even when it starts being watched. Watching it again
+            // for that would never end.
+            Ok(event) => match event.kind {
+                EventKind::Modify(kind) if !matches!(kind, ModifyKind::Name(_)) => Vec::new(),
+                _ => event.paths,
+            },
             // Events may have been lost, so assume that everything changed.
             Err(_) => vec![self.root.clone()],
         }
@@ -162,14 +169,14 @@ impl Watch {
 
     /// Stops watching directories that were replaced, or are inside one that
     /// was. The system would go on watching the old one.
-    fn forget(&mut self, changed: &[PathBuf]) {
-        let replaced: Vec<_> = self
+    fn forget(&mut self, replaced: &[PathBuf]) {
+        let stale: Vec<_> = self
             .directories
             .iter()
-            .filter(|directory| changed.iter().any(|path| directory.starts_with(path)))
+            .filter(|directory| replaced.iter().any(|path| directory.starts_with(path)))
             .cloned()
             .collect();
-        for directory in replaced {
+        for directory in stale {
             let _ = self.watcher.unwatch(&directory);
             self.directories.remove(&directory);
         }
@@ -227,28 +234,56 @@ mod tests {
 
     use super::*;
 
-    /// On Linux, reading a watched file is an event as well. Rebuilding reads
-    /// every file, so reacting to those would rebuild forever.
+    /// On Linux, reading a watched file is an event as well, and on Windows so
+    /// is starting to watch a directory. Reacting to either would never end.
     #[test]
-    fn building_does_not_cause_another_build() {
+    fn building_does_not_cause_builds_forever() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/watch-test");
         fs::create_dir_all(root.join(PUBLIC)).unwrap();
         fs::write(root.join(PUBLIC).join("a.txt"), "a").unwrap();
         fs::write(root.join("index.foil"), "@page\n  title: T\n").unwrap();
         let mut watch = Watch::start(&root.canonicalize().unwrap()).unwrap();
-        // Let events from the writes above arrive, where the system delays them.
-        while watch
-            .events
-            .recv_timeout(Duration::from_millis(500))
-            .is_ok()
-        {}
-
         assert!(matches!(watch.build().1, Summary::Compiled(_)));
-        let event = watch.events.recv_timeout(Duration::from_millis(500));
-        assert!(event.is_err(), "{event:?}");
+
+        // Events from the writes above can arrive late, but they have to end.
+        let mut builds = 0;
+        while let Ok(event) = watch.events.recv_timeout(Duration::from_millis(500)) {
+            builds += 1;
+            assert!(builds < 20, "still building because of {event:?}");
+            let replaced = watch.replaced(event);
+            watch.forget(&replaced);
+            watch.build();
+        }
 
         let index = watch.root.join("index.foil");
         fs::write(&index, "@page\n  title: U\n").unwrap();
-        assert!(watch.wait().unwrap().contains(&index));
+        assert!(watch.wait().is_some());
+    }
+
+    #[test]
+    fn only_replacing_a_directory_means_watching_it_again() {
+        use notify::event::{CreateKind, DataChange, MetadataKind, RemoveKind, RenameMode};
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let watch = Watch::start(root).unwrap();
+        let count = |kind| {
+            let event = Event::new(kind).add_path(root.join(PUBLIC));
+            watch.replaced(Ok(event)).len()
+        };
+        for kind in [
+            EventKind::Any,
+            EventKind::Create(CreateKind::Any),
+            EventKind::Remove(RemoveKind::Any),
+            EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
+        ] {
+            assert_eq!(count(kind), 1, "{kind:?}");
+        }
+        for kind in [
+            ModifyKind::Any,
+            ModifyKind::Data(DataChange::Any),
+            ModifyKind::Metadata(MetadataKind::Any),
+        ] {
+            assert_eq!(count(EventKind::Modify(kind)), 0, "{kind:?}");
+        }
     }
 }
