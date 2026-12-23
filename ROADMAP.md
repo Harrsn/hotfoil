@@ -6,7 +6,7 @@ Each phase ships something usable and ends when its exit criteria pass. Phases r
 
 Workspace, CI, language spec, golden files, decision records.
 
-## Phase 1: Parser and dev server
+## Phase 1: Parser and dev server (done)
 
 `.foil` to HTML and CSS, `hotfoil build`, and `hotfoil dev` with live reload.
 
