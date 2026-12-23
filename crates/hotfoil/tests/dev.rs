@@ -99,6 +99,34 @@ fn pages_and_public_files_come_and_go() {
 }
 
 #[test]
+fn components_reload_the_pages_that_use_them() {
+    let dir = directory("components_reload");
+    let source = format!("@use \"parts/ui/box.foil\" as Box\n{}Box\n", page("x"));
+    fs::write(dir.join("index.foil"), source).unwrap();
+    let dev = Dev::start(&dir);
+    // Neither the file nor its directories exist yet.
+    assert!(dev.get("/").contains("cannot read `parts/ui/box.foil`"));
+    fs::create_dir_all(dir.join("parts/ui")).unwrap();
+    fs::write(dir.join("parts/ui/box.foil"), "b \"one\"").unwrap();
+    eventually(&dev, "/", "<b>one</b>");
+
+    let mut reloads = dev.open("/");
+    fs::write(dir.join("parts/ui/box.foil"), "b \"two\"").unwrap();
+    reloads.wait();
+    eventually(&dev, "/", "<b>two</b>");
+
+    // A directory swapped for another, as a Git checkout can do.
+    fs::create_dir_all(dir.join("new/ui")).unwrap();
+    fs::write(dir.join("new/ui/box.foil"), "b \"three\"").unwrap();
+    fs::rename(dir.join("parts"), dir.join("old")).unwrap();
+    eventually(&dev, "/", "cannot read `parts/ui/box.foil`");
+    fs::rename(dir.join("new"), dir.join("parts")).unwrap();
+    eventually(&dev, "/", "<b>three</b>");
+    fs::write(dir.join("parts/ui/box.foil"), "b \"four\"").unwrap();
+    eventually(&dev, "/", "<b>four</b>");
+}
+
+#[test]
 fn a_directory_that_does_not_exist_is_an_error() {
     let output = Command::new(env!("CARGO_BIN_EXE_hotfoil"))
         .args(["dev", "no-such-directory"])

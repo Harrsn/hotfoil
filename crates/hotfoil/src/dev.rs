@@ -1,5 +1,6 @@
 //! `hotfoil dev`: watch, rebuild and serve.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -26,7 +27,7 @@ pub(crate) fn run(dir: &Path, port: u16) -> Result<(), String> {
     let mut watch = Watch::start(&root)
         .map_err(|error| format!("error: cannot watch {}: {error}", dir.display()))?;
 
-    let (site, summary) = build(&watch.root);
+    let (site, summary) = watch.build();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -65,9 +66,9 @@ impl Summary {
     }
 }
 
-fn build(root: &Path) -> (Site, Summary) {
+fn build(root: &Path, components: &mut Vec<PathBuf>) -> (Site, Summary) {
     let started = Instant::now();
-    match Project::load(root) {
+    match Project::load(root, components) {
         Ok(project) => {
             let took = started.elapsed().as_secs_f64() * 1000.0;
             let pages = count(project.pages.len(), "page");
@@ -87,7 +88,8 @@ fn build(root: &Path) -> (Site, Summary) {
 
 struct Watch {
     root: PathBuf,
-    public: PathBuf,
+    /// The directories being watched besides the root.
+    directories: BTreeSet<PathBuf>,
     watcher: RecommendedWatcher,
     events: Events,
 }
@@ -103,61 +105,119 @@ impl Watch {
             }
         })?;
         watcher.watch(root, RecursiveMode::NonRecursive)?;
-        let mut watch = Self {
+        Ok(Self {
             root: root.to_owned(),
-            public: root.join(PUBLIC),
+            directories: BTreeSet::new(),
             watcher,
             events,
-        };
-        watch.watch_public();
-        Ok(watch)
+        })
+    }
+
+    /// Builds, and watches the directories that the result depends on.
+    fn build(&mut self) -> (Site, Summary) {
+        loop {
+            let mut components = Vec::new();
+            let result = build(&self.root, &mut components);
+            // A file in a directory that was not watched yet could have changed
+            // after it was read, so read everything again.
+            if !self.watch_directories(&components) {
+                return result;
+            }
+        }
     }
 
     /// Rebuilds after every change. Returns only if watching stops.
     fn rebuild(&mut self, publisher: &Publisher) {
-        while let Some(public_changed) = self.wait() {
-            if public_changed {
-                self.watch_public();
-            }
-            let (site, summary) = build(&self.root);
-            // Reading files, or saving one unchanged, can cause events too.
+        while let Some(changed) = self.wait() {
+            self.forget(&changed);
+            let (site, summary) = self.build();
+            // Saving a file unchanged causes events too.
             if publisher.publish(site) {
                 summary.print();
             }
         }
     }
 
-    /// Waits for a change and for the events after it to settle. Returns
-    /// whether `public/` itself was among them, or `None` at the end.
-    fn wait(&self) -> Option<bool> {
-        let mut public_changed = self.is_public(&self.events.recv().ok()?);
+    /// Waits for a change and for the events after it to settle. Returns the
+    /// paths in them, or `None` at the end.
+    fn wait(&self) -> Option<Vec<PathBuf>> {
+        let mut changed = self.paths(self.events.recv().ok()?);
         let deadline = Instant::now() + LONGEST_WAIT;
         while Instant::now() < deadline {
             match self.events.recv_timeout(QUIET) {
-                Ok(event) => public_changed |= self.is_public(&event),
+                Ok(event) => changed.extend(self.paths(event)),
                 Err(_) => break,
             }
         }
-        Some(public_changed)
+        Some(changed)
     }
 
-    fn is_public(&self, event: &notify::Result<Event>) -> bool {
+    fn paths(&self, event: notify::Result<Event>) -> Vec<PathBuf> {
         match event {
-            Ok(event) => event.paths.contains(&self.public),
-            // Events may have been lost, so assume the most.
-            Err(_) => true,
+            Ok(event) => event.paths,
+            // Events may have been lost, so assume that everything changed.
+            Err(_) => vec![self.root.clone()],
         }
     }
 
-    /// Starts watching `public/`, or starts over if it was replaced.
-    fn watch_public(&mut self) {
-        let _ = self.watcher.unwatch(&self.public);
-        if !self.public.is_dir() {
-            return;
+    /// Stops watching directories that were replaced, or are inside one that
+    /// was. The system would go on watching the old one.
+    fn forget(&mut self, changed: &[PathBuf]) {
+        let replaced: Vec<_> = self
+            .directories
+            .iter()
+            .filter(|directory| changed.iter().any(|path| directory.starts_with(path)))
+            .cloned()
+            .collect();
+        for directory in replaced {
+            let _ = self.watcher.unwatch(&directory);
+            self.directories.remove(&directory);
         }
-        if let Err(error) = self.watcher.watch(&self.public, RecursiveMode::Recursive) {
-            complain(&format!("warning: cannot watch {PUBLIC}/: {error}"));
+    }
+
+    /// Watches `public/` and every directory on the way to a component that
+    /// exists. Returns whether any of them is new.
+    fn watch_directories(&mut self, components: &[PathBuf]) -> bool {
+        let public = self.root.join(PUBLIC);
+        let mut wanted: BTreeSet<_> = components
+            .iter()
+            .flat_map(|path| path.ancestors().skip(1))
+            .filter(|directory| {
+                directory.starts_with(&self.root)
+                    && *directory != self.root
+                    && !directory.starts_with(&public)
+            })
+            .map(Path::to_owned)
+            .collect();
+        wanted.insert(public.clone());
+        wanted.retain(|directory| directory.is_dir());
+
+        let unwanted: Vec<_> = self.directories.difference(&wanted).cloned().collect();
+        for directory in unwanted {
+            let _ = self.watcher.unwatch(&directory);
+            self.directories.remove(&directory);
         }
+        let mut any_new = false;
+        for directory in wanted {
+            if self.directories.contains(&directory) {
+                continue;
+            }
+            let mode = if directory == public {
+                RecursiveMode::Recursive
+            } else {
+                RecursiveMode::NonRecursive
+            };
+            if let Err(error) = self.watcher.watch(&directory, mode) {
+                complain(&format!(
+                    "warning: cannot watch {}: {error}",
+                    directory.display()
+                ));
+                continue;
+            }
+            self.directories.insert(directory);
+            any_new = true;
+        }
+        any_new
     }
 }
 
@@ -183,12 +243,12 @@ mod tests {
             .is_ok()
         {}
 
-        assert!(matches!(build(&watch.root).1, Summary::Compiled(_)));
+        assert!(matches!(watch.build().1, Summary::Compiled(_)));
         let event = watch.events.recv_timeout(Duration::from_millis(500));
         assert!(event.is_err(), "{event:?}");
 
-        fs::write(watch.root.join("index.foil"), "@page\n  title: U\n").unwrap();
-        assert_eq!(watch.wait(), Some(false));
-        watch.watch_public();
+        let index = watch.root.join("index.foil");
+        fs::write(&index, "@page\n  title: U\n").unwrap();
+        assert!(watch.wait().unwrap().contains(&index));
     }
 }

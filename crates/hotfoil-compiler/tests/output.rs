@@ -172,7 +172,7 @@ fn elements_that_cannot_be_used() {
         ("title", page),
         ("meta", page),
         ("style", "use `@style`"),
-        ("script", "scripts are not part of Phase 1"),
+        ("script", "scripts are not supported yet"),
     ] {
         assert_eq!(
             problems(&format!("main\n  {tag}")),
@@ -267,7 +267,7 @@ fn unreadable_lines_do_not_make_things_look_missing() {
 
 #[test]
 fn problems_from_both_stages_are_in_source_order_and_limited() {
-    let found = problems("br \"x\"\nmian\nhr \"x\"\np \"{\"");
+    let found = problems("br \"x\"\nmian\nhr \"x\"\np \"}\"");
     let lines: Vec<_> = found.iter().map(|p| &p[..2]).collect();
     assert_eq!(lines, ["1:", "2:", "3:", "4:"]);
 

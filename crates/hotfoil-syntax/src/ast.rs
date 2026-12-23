@@ -15,6 +15,16 @@ pub struct Ast<'s> {
     pub page: Option<Page<'s>>,
     /// Every `@theme` entry, in source order.
     pub theme: Vec<ThemeToken<'s>>,
+    /// The `@theme` directive itself, if there is one.
+    pub theme_span: Option<Span>,
+    /// Every `@use`, in source order.
+    pub uses: Vec<Use<'s>>,
+    /// Every `@props` entry, in source order.
+    pub props: Vec<Prop<'s>>,
+    /// The `@props` directive itself, if there is one.
+    pub props_span: Option<Span>,
+    /// The `@slot`, if there is one.
+    pub slot_span: Option<Span>,
 }
 
 impl<'s> Ast<'s> {
@@ -39,7 +49,16 @@ impl<'s> Ast<'s> {
     /// The attributes of `element`, in source order and without shorthand.
     #[must_use]
     pub fn attrs(&self, element: &Element<'s>) -> &[Attr<'s>] {
-        let (start, end) = element.attrs;
+        self.attr_range(element.attrs)
+    }
+
+    /// The props passed by `call`, in source order.
+    #[must_use]
+    pub fn args(&self, call: &Call<'s>) -> &[Attr<'s>] {
+        self.attr_range(call.args)
+    }
+
+    fn attr_range(&self, (start, end): (u32, u32)) -> &[Attr<'s>] {
         self.attrs
             .get(start as usize..end as usize)
             .unwrap_or_default()
@@ -69,11 +88,15 @@ pub struct Node<'s> {
     pub(crate) next: Option<NodeId>,
 }
 
-/// The kinds of node. The first six appear in the body, the rest in styles.
+/// The kinds of node. The last two appear in styles, the rest in the body.
 #[derive(Clone, Copy, Debug)]
 pub enum NodeKind<'s> {
     /// An element. Its children are its inline text, then its block.
     Element(Element<'s>),
+    /// `Card title="x"`. Its children are what goes into the slot.
+    Call(Call<'s>),
+    /// `@slot`. Its children are used if the call has none.
+    Slot,
     /// A run of plain text.
     Text(Str<'s>),
     /// `*emphasis*`
@@ -84,8 +107,8 @@ pub enum NodeKind<'s> {
     Code(Str<'s>),
     /// `[label](/url)`. The label is the children.
     Link {
-        /// The URL exactly as written.
-        url: &'s str,
+        /// The URL.
+        url: Str<'s>,
     },
     /// A selector or at-rule. The block is the children.
     Rule {
@@ -137,6 +160,65 @@ impl<'s> Element<'s> {
     }
 }
 
+/// A use of a component.
+#[derive(Clone, Copy, Debug)]
+pub struct Call<'s> {
+    /// The name given by `@use`.
+    pub name: &'s str,
+    pub(crate) args: (u32, u32),
+}
+
+/// `@use "components/card.foil" as Card`.
+#[derive(Clone, Copy, Debug)]
+pub struct Use<'s> {
+    /// The whole line.
+    pub span: Span,
+    /// The path, relative to the site directory. It has no `..` or empty
+    /// parts, so joining it to that directory cannot lead out of it.
+    pub path: &'s str,
+    /// The name used for calls.
+    pub name: &'s str,
+}
+
+/// `name: type` or `name: type = default` in `@props`.
+#[derive(Clone, Copy, Debug)]
+pub struct Prop<'s> {
+    /// The name.
+    pub span: Span,
+    /// The name.
+    pub name: &'s str,
+    /// The type.
+    pub kind: PropType,
+    /// The default. A prop without one is required.
+    pub default: Option<Attr<'s>>,
+}
+
+/// The type of a prop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PropType {
+    /// Any text.
+    String,
+    /// A URL that does not run a script.
+    Url,
+    /// A decimal number, written out as it was given.
+    Number,
+    /// On or off.
+    Bool,
+}
+
+impl PropType {
+    /// The name used in source.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::Url => "url",
+            Self::Number => "number",
+            Self::Bool => "bool",
+        }
+    }
+}
+
 /// An attribute.
 #[derive(Clone, Copy, Debug)]
 pub struct Attr<'s> {
@@ -148,65 +230,116 @@ pub struct Attr<'s> {
     pub value: Option<Str<'s>>,
 }
 
-/// Source text that may contain backslash escapes.
+/// Source text that may contain backslash escapes and `{name}` values.
 ///
 /// Resolving escapes would mean copying, so output code writes the pieces from
 /// [`Str::parts`] one after another instead.
 #[derive(Clone, Copy, Debug)]
 pub struct Str<'s> {
     raw: &'s str,
-    escaped: bool,
+    start: u32,
+    literal: bool,
+}
+
+/// A piece of a [`Str`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part<'s> {
+    /// Text, without its escaping backslash.
+    Text(&'s str),
+    /// `{name}`, with the position of the whole.
+    Value(&'s str, Span),
 }
 
 impl<'s> Str<'s> {
-    /// Text in which a backslash escapes the next character.
-    pub(crate) fn quoted(raw: &'s str) -> Self {
-        Self { raw, escaped: true }
-    }
-
-    /// Text in which a backslash is an ordinary character.
-    pub(crate) fn literal(raw: &'s str) -> Self {
+    /// Text in which a backslash escapes the next character and `{name}` is a
+    /// value. The parser has checked both.
+    pub(crate) fn quoted(raw: &'s str, start: usize) -> Self {
+        let bytes = raw.as_bytes();
         Self {
             raw,
-            escaped: false,
+            start: start as u32,
+            // Text is walked more than once, and most has nothing to resolve.
+            literal: !bytes.contains(&b'\\') && !bytes.contains(&b'{'),
         }
     }
 
-    /// The text without its escaping backslashes, in borrowed pieces.
+    /// Text in which every character is ordinary.
+    pub(crate) fn literal(raw: &'s str, start: usize) -> Self {
+        Self {
+            raw,
+            start: start as u32,
+            literal: true,
+        }
+    }
+
+    /// The pieces, borrowed from the source.
     #[must_use]
     pub fn parts(self) -> Parts<'s> {
-        Parts {
-            rest: self.raw,
-            escaped: self.escaped,
+        Parts(self)
+    }
+
+    /// Whether there is any `{name}` in it. Cheap for text without one.
+    #[must_use]
+    pub fn has_values(self) -> bool {
+        !self.literal && self.parts().any(|part| matches!(part, Part::Value(..)))
+    }
+
+    /// The name and position in `{name}`, if there is nothing else.
+    #[must_use]
+    pub fn single_value(self) -> Option<(&'s str, Span)> {
+        if self.literal || !self.raw.starts_with('{') {
+            return None;
+        }
+        let mut parts = self.parts();
+        match (parts.next(), parts.next()) {
+            (Some(Part::Value(name, span)), None) => Some((name, span)),
+            _ => None,
         }
     }
 }
 
 /// Iterator over the pieces of a [`Str`].
 #[derive(Clone, Debug)]
-pub struct Parts<'s> {
-    rest: &'s str,
-    escaped: bool,
+pub struct Parts<'s>(Str<'s>);
+
+impl<'s> Parts<'s> {
+    /// Splits off the first `len` bytes.
+    fn take(&mut self, len: usize) -> &'s str {
+        let (taken, rest) = self.0.raw.split_at(len);
+        self.0.raw = rest;
+        self.0.start += len as u32;
+        taken
+    }
 }
 
 impl<'s> Iterator for Parts<'s> {
-    type Item = &'s str;
+    type Item = Part<'s>;
 
-    fn next(&mut self) -> Option<&'s str> {
-        if self.rest.is_empty() {
+    fn next(&mut self) -> Option<Part<'s>> {
+        let raw = self.0.raw;
+        if raw.is_empty() {
             return None;
         }
-        if !self.escaped {
-            return Some(std::mem::take(&mut self.rest));
+        if self.0.literal {
+            return Some(Part::Text(self.take(raw.len())));
         }
-        let text = self.rest.strip_prefix('\\').unwrap_or(self.rest);
-        // The first character is never an escape: either it was just escaped,
-        // or it is not a backslash.
+        if raw.starts_with('{') {
+            let start = self.0.start;
+            let whole = self.take(raw.find('}').map_or(raw.len(), |i| i + 1));
+            let name = whole.trim_start_matches('{').trim_end_matches('}');
+            return Some(Part::Value(name, Span::new(start, self.0.start)));
+        }
+        if raw.starts_with('\\') {
+            self.take(1);
+        }
+        let text = self.0.raw;
+        // The first character is ordinary: either it was just escaped, or it
+        // is neither a backslash nor a brace.
         let first = text.chars().next().map_or(0, char::len_utf8);
-        let end = text[first..].find('\\').map_or(text.len(), |i| first + i);
-        let (part, rest) = text.split_at(end);
-        self.rest = rest;
-        Some(part)
+        let end = text[first..]
+            .find(['\\', '{'])
+            .map_or(text.len(), |i| first + i);
+        Some(Part::Text(self.take(end)))
     }
 }
 
@@ -256,14 +389,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parts_drop_only_the_escaping_backslash() {
-        let parts = |raw| Str::quoted(raw).parts().collect::<Vec<_>>();
-        assert_eq!(parts(""), [""; 0]);
-        assert_eq!(parts("plain"), ["plain"]);
-        assert_eq!(parts(r"a \*b\* c"), ["a ", "*b", "* c"]);
-        assert_eq!(parts(r"\\\\n"), [r"\", r"\n"]);
-        assert_eq!(parts(r"\"), [""]);
-        assert_eq!(Str::literal(r"a\*b").parts().collect::<Vec<_>>(), [r"a\*b"]);
+    fn parts_resolve_escapes_and_find_values() {
+        let parts = |raw| Str::quoted(raw, 10).parts().collect::<Vec<_>>();
+        let text = |texts: &[&'static str]| -> Vec<_> {
+            texts.iter().map(|text| Part::Text(text)).collect()
+        };
+        assert_eq!(parts(""), []);
+        assert_eq!(parts("plain"), text(&["plain"]));
+        assert_eq!(parts(r"a \*b\* c"), text(&["a ", "*b", "* c"]));
+        assert_eq!(parts(r"\\\\n"), text(&[r"\", r"\n"]));
+        assert_eq!(parts(r"\{x\}"), text(&["{x", "}"]));
+        let value = |name, start, end| Part::Value(name, Span::new(start, end));
+        assert_eq!(
+            parts("é{a}{bc}d"),
+            [
+                Part::Text("é"),
+                value("a", 12, 15),
+                value("bc", 15, 19),
+                Part::Text("d")
+            ]
+        );
+        // Not something the parser produces, but it must not panic.
+        assert_eq!(parts(r"\"), text(&[""]));
+        assert_eq!(parts("{x"), [value("x", 10, 12)]);
+        assert_eq!(
+            Str::literal(r"a\*{b}", 0).parts().collect::<Vec<_>>(),
+            text(&[r"a\*{b}"])
+        );
+    }
+
+    #[test]
+    fn a_single_value_stands_alone() {
+        let single = |raw| Str::quoted(raw, 0).single_value().map(|(name, _)| name);
+        assert_eq!(single("{a}"), Some("a"));
+        for raw in ["", "a", "{a} ", "{a}{b}", r"\{a\}"] {
+            assert_eq!(single(raw), None, "{raw}");
+        }
     }
 
     #[test]

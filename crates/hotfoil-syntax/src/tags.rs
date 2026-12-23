@@ -123,7 +123,7 @@ const TAGS: &[&str] = &[
 
 /// Whether `tag` is a standard element or could be a custom one.
 pub(crate) fn is_known(tag: &str) -> bool {
-    tag.contains('-') || TAGS.binary_search(&tag).is_ok()
+    tag.contains('-') || is_element(tag)
 }
 
 /// The standard element closest to a misspelled `tag`.
@@ -131,8 +131,15 @@ pub(crate) fn closest_tag(tag: &str) -> Option<&'static str> {
     closest(tag, TAGS)
 }
 
+/// Whether `name` is a standard HTML element.
+#[must_use]
+pub fn is_element(name: &str) -> bool {
+    TAGS.binary_search(&name).is_ok()
+}
+
 /// The candidate closest to `word`, if one is close enough to be a likely typo.
-pub(crate) fn closest(word: &str, candidates: &[&'static str]) -> Option<&'static str> {
+#[must_use]
+pub fn closest<'c>(word: &str, candidates: &[&'c str]) -> Option<&'c str> {
     // In a short word, two edits reach something unrelated.
     let limit = if word.len() <= 4 { 1 } else { 2 };
     candidates

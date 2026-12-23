@@ -1,0 +1,8 @@
+@props
+  text: string
+
+@style
+  .badge
+    color: $brand
+
+strong.badge "{text}"

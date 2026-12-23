@@ -1,7 +1,9 @@
 //! The line-level parser: indentation, directives, elements and attributes.
 //! Quoted text is in `inline.rs`, style and theme lines in `css.rs`.
 
-use crate::ast::{Ast, Attr, Element, Node, NodeId, NodeKind, Page, Str, ThemeToken};
+use crate::ast::{
+    Ast, Attr, Call, Element, Node, NodeId, NodeKind, Page, Prop, PropType, Str, ThemeToken, Use,
+};
 use crate::{Diagnostic, Span, tags};
 
 /// The largest source file accepted, in bytes.
@@ -16,8 +18,14 @@ pub const MAX_DEPTH: usize = 256;
 /// first few, and finding the line of each one costs a scan of the file.
 pub const MAX_DIAGNOSTICS: usize = 100;
 
-const DIRECTIVES: [&str; 3] = ["page", "style", "theme"];
-const PHASE_2_DIRECTIVES: [&str; 6] = ["data", "for", "if", "props", "slot", "use"];
+const DIRECTIVES: [&str; 6] = ["page", "props", "slot", "style", "theme", "use"];
+const LATER_DIRECTIVES: [&str; 4] = ["data", "else", "for", "if"];
+const PROP_TYPES: [PropType; 4] = [
+    PropType::String,
+    PropType::Url,
+    PropType::Number,
+    PropType::Bool,
+];
 const PAGE_KEYS: [&str; 3] = ["description", "lang", "title"];
 
 /// What [`parse`] found.
@@ -49,6 +57,7 @@ pub(crate) enum FrameKind {
     Element,
     Page,
     Theme,
+    Props,
     Style,
     Rule,
     Emphasis,
@@ -99,7 +108,6 @@ pub(crate) struct Parser<'s> {
     in_tab_run: bool,
     /// The end of the style tree, so a later `@style` continues it.
     last_style: Option<NodeId>,
-    has_theme: bool,
     /// Page keys seen so far, valid or not.
     page_keys: Vec<&'s str>,
     /// Whether something in `@page` was unreadable, so a key may be missing
@@ -125,7 +133,6 @@ impl<'s> Parser<'s> {
             leaf: None,
             in_tab_run: false,
             last_style: None,
-            has_theme: false,
             page_keys: Vec::new(),
             page_is_damaged: false,
             diagnostics: Vec::new(),
@@ -303,6 +310,7 @@ impl<'s> Parser<'s> {
         match self.frames.last().map(|f| f.kind) {
             Some(FrameKind::Page) => self.page_entry(line),
             Some(FrameKind::Theme) => self.theme_entry(line),
+            Some(FrameKind::Props) => self.prop_entry(line),
             Some(FrameKind::Style | FrameKind::Rule) => self.style_line(line),
             _ => self.markup(line),
         }
@@ -317,19 +325,10 @@ impl<'s> Parser<'s> {
             }
             Some(b'@') => self.directive(line),
             Some(b'{') => {
-                self.phase_2(self.pos, self.pos + 1, "interpolation arrives");
+                self.value_outside_text();
                 false
             }
-            Some(b'A'..=b'Z') => {
-                let start = self.pos;
-                let name = self.take_while(is_name_byte);
-                let lower = name.to_ascii_lowercase();
-                let report = self.phase_2(start, self.pos, "components arrive");
-                if tags::is_known(&lower) {
-                    report.help(format!("for the HTML element, write `{lower}`"));
-                }
-                false
-            }
+            Some(b'A'..=b'Z') => self.call(line),
             Some(b'a'..=b'z' | b'.' | b'#') => self.element(line),
             _ => {
                 self.report_char("expected an element, a directive or quoted text")
@@ -344,7 +343,7 @@ impl<'s> Parser<'s> {
         self.pos += 1;
         let name = self.take_while(is_name_byte);
         let end = self.pos;
-        if PHASE_2_DIRECTIVES.contains(&name) {
+        if LATER_DIRECTIVES.contains(&name) {
             self.phase_2(start, end, format!("`@{name}` arrives"));
             return false;
         }
@@ -352,13 +351,22 @@ impl<'s> Parser<'s> {
             let report = self.report(start, end, format!("unknown directive `@{name}`"));
             match tags::closest(name, &DIRECTIVES) {
                 Some(close) => report.help(format!("did you mean `@{close}`?")),
-                None => report.help("the directives are `@page`, `@theme` and `@style`"),
+                None => report.help(
+                    "the directives are `@page`, `@theme`, `@style`, `@use`, `@props` and `@slot`",
+                ),
             }
             return false;
         }
-        if line.width > 0 {
-            self.report(start, end, "directives are allowed only at the top level");
+        if line.width > 0 && name != "slot" {
+            self.report(
+                start,
+                end,
+                format!("`@{name}` is allowed only at the top level"),
+            );
             return false;
+        }
+        if name == "use" {
+            return self.use_directive(line);
         }
         if self.pos < self.end {
             self.report(
@@ -383,12 +391,32 @@ impl<'s> Parser<'s> {
                 FrameKind::Page
             }
             "theme" => {
-                if self.has_theme {
+                if self.ast.theme_span.is_some() {
                     self.report(start, end, "a file can have only one `@theme`");
                     return false;
                 }
-                self.has_theme = true;
+                self.ast.theme_span = Some(span(start, end));
                 FrameKind::Theme
+            }
+            "props" => {
+                if self.ast.props_span.is_some() {
+                    self.report(start, end, "a file can have only one `@props`");
+                    return false;
+                }
+                self.ast.props_span = Some(span(start, end));
+                FrameKind::Props
+            }
+            "slot" => {
+                if self.ast.slot_span.is_some() {
+                    self.report(start, end, "a file can have only one `@slot`");
+                    return false;
+                }
+                if !self.check_depth(line, start, end) {
+                    return false;
+                }
+                self.ast.slot_span = Some(span(start, end));
+                self.open(FrameKind::Element, NodeKind::Slot, start, end);
+                return true;
             }
             _ => FrameKind::Style,
         };
@@ -402,6 +430,151 @@ impl<'s> Parser<'s> {
             },
         });
         true
+    }
+
+    /// Reads the rest of `@use "path" as Name`.
+    fn use_directive(&mut self, line: &Line) -> bool {
+        self.set_leaf(line, "`@use`");
+        let rest = self.slice(self.pos, self.end);
+        let parts = rest
+            .strip_prefix(" \"")
+            .and_then(|rest| rest.split_once("\" as "));
+        let Some((path, name)) = parts else {
+            self.report(line.content, self.end, "expected `@use \"path\" as Name`")
+                .help("for example `@use \"components/card.foil\" as Card`");
+            return false;
+        };
+        let path_start = self.pos + 2;
+        if !is_source_path(path) {
+            self.report(
+                path_start,
+                path_start + path.len(),
+                "invalid component path",
+            )
+            .help("write it from the site directory with `/`, using letters, digits, `-`, `_` and `.`, and end it with `.foil`");
+            return false;
+        }
+        let valid = name.starts_with(|c: char| c.is_ascii_uppercase())
+            && name.bytes().all(|b| b.is_ascii_alphanumeric());
+        if !valid {
+            self.report(self.end - name.len(), self.end, "invalid component name")
+                .help("start with a capital letter, then use letters and digits");
+            return false;
+        }
+        self.ast.uses.push(Use {
+            span: span(line.content, self.end),
+            path,
+            name,
+        });
+        true
+    }
+
+    /// `name: type` or `name: type = default`.
+    fn prop_entry(&mut self, line: &Line) -> bool {
+        self.set_leaf(line, "a `@props` entry");
+        let start = line.content;
+        let name = self.take_while(is_value_byte);
+        let name_end = self.pos;
+        if !name.starts_with(|c: char| c.is_ascii_lowercase()) || self.peek() != Some(b':') {
+            self.report(start, self.end, "expected `name: type`").help(
+                "names start with a lowercase letter, then use lowercase letters, digits and `_`",
+            );
+            return false;
+        }
+        self.pos += 1;
+        self.take_while(|b| b == b' ');
+        let kind_start = self.pos;
+        let word = self.take_while(|b| b != b' ' && b != b'\t');
+        let Some(kind) = PROP_TYPES.into_iter().find(|kind| kind.name() == word) else {
+            let end = self.pos.max(kind_start);
+            self.report(kind_start, end, format!("unknown type `{word}`"))
+                .help("the types are `string`, `url`, `number` and `bool`");
+            return false;
+        };
+        self.take_while(|b| b == b' ');
+        let mut default = None;
+        if self.pos < self.end {
+            let equals = self.pos;
+            if self.peek() != Some(b'=') {
+                self.report_char("expected `=` and a default");
+                return false;
+            }
+            self.pos += 1;
+            self.take_while(|b| b == b' ');
+            let value = match self.peek() {
+                None => {
+                    self.report(equals, equals + 1, "expected a default after `=`");
+                    return false;
+                }
+                Some(b'"') => self.attribute_string(),
+                Some(_) => self.bare_value(),
+            };
+            let Some(value) = value else {
+                return false;
+            };
+            if self.pos < self.end {
+                self.report(self.pos, self.end, "nothing can follow the default")
+                    .help("quote a default that has spaces");
+                return false;
+            }
+            default = Some(Attr {
+                span: span(equals, self.end),
+                name,
+                value: Some(value),
+            });
+        }
+        self.ast.props.push(Prop {
+            span: span(start, name_end),
+            name,
+            kind,
+            default,
+        });
+        true
+    }
+
+    /// `Card title="x"`, like an element but without shorthand.
+    fn call(&mut self, line: &Line) -> bool {
+        let start = self.pos;
+        let name = self.take_while(|b| b.is_ascii_alphanumeric());
+        let end = self.pos;
+        if let Some(b'.' | b'#') = self.peek() {
+            self.report(end, end + 1, "components do not take `.class` or `#id`")
+                .help("put the call inside an element that has them");
+            return false;
+        }
+        if end < self.end && self.peek() != Some(b' ') {
+            self.report_char("expected a space after the component name");
+            return false;
+        }
+        if !self.check_depth(line, start, end) {
+            return false;
+        }
+        let first = self.ast.attrs.len();
+        let Some(has_text) = self.attributes() else {
+            return false;
+        };
+        self.check_attributes(first, "");
+        let call = Call {
+            name,
+            args: (first as u32, self.ast.attrs.len() as u32),
+        };
+        self.open(FrameKind::Element, NodeKind::Call(call), start, end);
+        if has_text {
+            self.string();
+        }
+        true
+    }
+
+    fn check_depth(&mut self, line: &Line, start: usize, end: usize) -> bool {
+        let fits = line.width / 2 < MAX_DEPTH;
+        if !fits {
+            self.report(
+                start,
+                end,
+                format!("elements can nest at most {MAX_DEPTH} deep"),
+            );
+        }
+        fits
     }
 
     fn page_entry(&mut self, line: &Line) -> bool {
@@ -511,12 +684,7 @@ impl<'s> Parser<'s> {
                 report.help(format!("did you mean `{close}`?"));
             }
         }
-        if line.width / 2 >= MAX_DEPTH {
-            self.report(
-                start,
-                head_end,
-                format!("elements can nest at most {MAX_DEPTH} deep"),
-            );
+        if !self.check_depth(line, start, head_end) {
             return false;
         }
 
@@ -556,7 +724,7 @@ impl<'s> Parser<'s> {
                 Some(b'"') => return Some(true),
                 Some(b'a'..=b'z' | b'A'..=b'Z' | b'_') => self.attribute()?,
                 Some(b'{') => {
-                    self.phase_2(self.pos, self.pos + 1, "interpolation arrives");
+                    self.value_outside_text();
                     return None;
                 }
                 _ => {
@@ -609,15 +777,27 @@ impl<'s> Parser<'s> {
         Some(())
     }
 
+    /// A value without quotes, or a single `{name}`.
     fn bare_value(&mut self) -> Option<Str<'s>> {
+        let start = self.pos;
+        if self.peek() == Some(b'{') {
+            if !self.interpolation() {
+                return None;
+            }
+            if self.peek().is_none_or(|b| matches!(b, b' ' | b'\t')) {
+                return Some(Str::quoted(self.slice(start, self.pos), start));
+            }
+            self.report(
+                start,
+                self.pos,
+                "a value without quotes cannot mix `{…}` and text",
+            )
+            .help("quote the whole value");
+            return None;
+        }
         let value = self.take_while(|b| !matches!(b, b' ' | b'\t' | b'"' | b'{' | b'}'));
         match self.peek() {
-            Some(b'{') => {
-                self.phase_2(self.pos, self.pos + 1, "interpolation arrives")
-                    .help("for a literal brace, quote the value and write `\\{`");
-                None
-            }
-            Some(b @ (b'"' | b'}')) => {
+            Some(b @ (b'"' | b'{' | b'}')) => {
                 self.report(
                     self.pos,
                     self.pos + 1,
@@ -626,8 +806,36 @@ impl<'s> Parser<'s> {
                 .help("quote the whole value");
                 None
             }
-            _ => Some(Str::literal(value)),
+            _ => Some(Str::literal(value, start)),
         }
+    }
+
+    /// Reads `{name}`.
+    pub(crate) fn interpolation(&mut self) -> bool {
+        let start = self.pos;
+        self.pos += 1;
+        let name = self.take_while(is_value_byte);
+        if name.starts_with(|c: char| c.is_ascii_lowercase()) {
+            match self.peek() {
+                Some(b'}') => {
+                    self.pos += 1;
+                    return true;
+                }
+                Some(b'.') => {
+                    self.phase_2(start, self.pos, "data fields arrive later");
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        self.report(start, start + 1, "expected `{name}`")
+            .help("for a literal brace, write `\\{`");
+        false
+    }
+
+    fn value_outside_text(&mut self) {
+        self.report(self.pos, self.pos + 1, "`{…}` has to be inside quotes here")
+            .help("for example `\"{title}\"`");
     }
 
     fn attribute_string(&mut self) -> Option<Str<'s>> {
@@ -642,14 +850,19 @@ impl<'s> Parser<'s> {
                 Some(b'"') => {
                     let value = self.slice(open + 1, self.pos);
                     self.pos += 1;
-                    return Some(Str::quoted(value));
+                    return Some(Str::quoted(value, open + 1));
                 }
                 Some(b'\\') => {
                     if !self.escape(b"\\\"{}") {
                         return None;
                     }
                 }
-                Some(b'{' | b'}') => {
+                Some(b'{') => {
+                    if !self.interpolation() {
+                        return None;
+                    }
+                }
+                Some(b'}') => {
                     self.unescaped_brace();
                     return None;
                 }
@@ -868,11 +1081,8 @@ impl<'s> Parser<'s> {
     }
 
     pub(crate) fn unescaped_brace(&mut self) {
-        let brace = if self.peek() == Some(b'{') { '{' } else { '}' };
-        self.report(self.pos, self.pos + 1, format!("unescaped `{brace}`"))
-            .help(format!(
-                "write `\\{brace}`; interpolation arrives in Phase 2"
-            ));
+        self.report(self.pos, self.pos + 1, "`}` without a matching `{`")
+            .help("for a literal brace, write `\\}`");
     }
 }
 
@@ -894,4 +1104,20 @@ pub(crate) fn span(start: usize, end: usize) -> Span {
 
 pub(crate) fn is_name_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+}
+
+/// Bytes of a prop name.
+pub(crate) fn is_value_byte(b: u8) -> bool {
+    matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_')
+}
+
+/// Whether `path` is a relative path to a `.foil` file that cannot lead out of
+/// the directory it is joined to, on any platform.
+fn is_source_path(path: &str) -> bool {
+    path.ends_with(".foil")
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && part.bytes().all(|b| is_name_byte(b) || b == b'.')
+        })
 }

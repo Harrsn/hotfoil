@@ -1,8 +1,10 @@
 //! The parser must survive any input, in time proportional to its size.
 
-use hotfoil_syntax::{Ast, MAX_SOURCE_BYTES, Node, NodeKind, Span, parse};
+use hotfoil_syntax::{Ast, MAX_SOURCE_BYTES, Node, NodeKind, Part, Span, parse};
 
-const SOURCES: [&str; 3] = [
+const SOURCES: [&str; 5] = [
+    include_str!("../../hotfoil-compiler/tests/fixtures/003-components/input.foil"),
+    include_str!("../../hotfoil-compiler/tests/fixtures/003-components/components/card.foil"),
     include_str!("../../hotfoil-compiler/tests/fixtures/001-basic/input.foil"),
     include_str!("../../hotfoil-compiler/tests/fixtures/002-inline-and-escaping/input.foil"),
     include_str!("../../../examples/target-v1/index.foil"),
@@ -21,22 +23,32 @@ fn exercise(source: &str) {
     }
     let mut left = source.len() + 1;
     for node in result.ast.body().chain(result.ast.style()) {
-        walk(&result.ast, node, &in_source, &mut left);
+        walk(&result.ast, node, source, &mut left);
     }
 }
 
 /// `left` runs out if the links ever form a cycle.
-fn walk(ast: &Ast<'_>, node: &Node<'_>, in_source: &dyn Fn(Span) -> bool, left: &mut usize) {
+fn walk(ast: &Ast<'_>, node: &Node<'_>, source: &str, left: &mut usize) {
+    let in_source = |s: Span| source.get(s.start as usize..s.end as usize).is_some();
     assert!(*left > 0, "more nodes than bytes");
     *left -= 1;
     assert!(in_source(node.span));
     match &node.kind {
         NodeKind::Element(e) => assert!(ast.attrs(e).iter().all(|a| in_source(a.span))),
-        NodeKind::Text(s) | NodeKind::Code(s) => assert!(s.parts().count() > 0),
+        NodeKind::Call(c) => assert!(ast.args(c).iter().all(|a| in_source(a.span))),
+        NodeKind::Text(s) | NodeKind::Code(s) => {
+            assert!(s.parts().count() > 0);
+            for part in s.parts() {
+                if let Part::Value(name, span) = part {
+                    let written = &source[span.start as usize..span.end as usize];
+                    assert_eq!(written, format!("{{{name}}}"));
+                }
+            }
+        }
         _ => {}
     }
     for child in ast.children(node) {
-        walk(ast, child, in_source, left);
+        walk(ast, child, source, left);
     }
 }
 
@@ -64,10 +76,44 @@ fn truncated_sources() {
 
 #[test]
 fn mutated_sources() {
-    const PIECES: [&str; 32] = [
-        "\"", "\\", "*", "**", "`", "[", "](", ")", "{", "}", "\n", "\r\n", "\r", "\t", " ", "  ",
-        "@", "@style\n", "@page\n", ".", "#", "=", ":", ";", "</", "/*", "//", "é", "\u{feff}",
-        "\0", "\"\"\"", "Card",
+    const PIECES: [&str; 37] = [
+        "{a}",
+        "@slot\n",
+        "@props\n",
+        "@use \"x.foil\" as X\n",
+        "X ",
+        "\"",
+        "\\",
+        "*",
+        "**",
+        "`",
+        "[",
+        "](",
+        ")",
+        "{",
+        "}",
+        "\n",
+        "\r\n",
+        "\r",
+        "\t",
+        " ",
+        "  ",
+        "@",
+        "@style\n",
+        "@page\n",
+        ".",
+        "#",
+        "=",
+        ":",
+        ";",
+        "</",
+        "/*",
+        "//",
+        "é",
+        "\u{feff}",
+        "\0",
+        "\"\"\"",
+        "Card",
     ];
     let mut random = Random(0x9E37_79B9_7F4A_7C15);
     for round in 0..60_000 {

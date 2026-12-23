@@ -1,7 +1,7 @@
 //! Whatever the source, the compiler returns, and what it writes stays in its
 //! place.
 
-use hotfoil_compiler::compile;
+use hotfoil_compiler::{Library, compile};
 use hotfoil_syntax::MAX_SOURCE_BYTES;
 
 const SOURCES: [&str; 3] = [
@@ -14,17 +14,7 @@ const SOURCES: [&str; 3] = [
 fn exercise(source: &str) -> bool {
     match compile(source) {
         Ok(page) => {
-            let count = |needle| page.html.matches(needle).count();
-            assert!(page.html.starts_with("<!doctype html><html lang=\""));
-            assert!(page.html.ends_with("</body></html>"));
-            assert_eq!(count("<style>"), count("</style"), "{source:?}");
-            assert!(count("</style") <= 1, "{source:?}");
-            assert_eq!(count("</title"), 1, "{source:?}");
-            // Inside `<style>` only `</style` means anything to a browser.
-            let (before, rest) = page.html.split_once("<style>").unwrap_or((&page.html, ""));
-            let after = rest.split_once("</style>").map_or("", |(_, after)| after);
-            assert!(!before.contains("<script"), "{source:?}");
-            assert!(!after.contains("<script"), "{source:?}");
+            check_output(&page.html, source);
             true
         }
         Err(problems) => {
@@ -35,6 +25,20 @@ fn exercise(source: &str) -> bool {
             false
         }
     }
+}
+
+fn check_output(html: &str, source: &str) {
+    let count = |needle| html.matches(needle).count();
+    assert!(html.starts_with("<!doctype html><html lang=\""));
+    assert!(html.ends_with("</body></html>"));
+    assert_eq!(count("<style>"), count("</style"), "{source:?}");
+    assert!(count("</style") <= 1, "{source:?}");
+    assert_eq!(count("</title"), 1, "{source:?}");
+    // Inside `<style>` only `</style` means anything to a browser.
+    let (before, rest) = html.split_once("<style>").unwrap_or((html, ""));
+    let after = rest.split_once("</style>").map_or("", |(_, after)| after);
+    assert!(!before.contains("<script"), "{source:?}");
+    assert!(!after.contains("<script"), "{source:?}");
 }
 
 /// xorshift64*: repeatable, and no dependency.
@@ -99,6 +103,82 @@ fn mutated_sources() {
         compiled += usize::from(exercise(&String::from_utf8_lossy(&bytes)));
     }
     // If nearly everything failed, the checks on the output would be idle.
+    assert!(compiled > 1_000, "only {compiled} compiled");
+}
+
+#[test]
+fn mutated_components() {
+    const FILES: [(&str, &str); 4] = [
+        (
+            "input.foil",
+            include_str!("fixtures/003-components/input.foil"),
+        ),
+        (
+            "components/layout.foil",
+            include_str!("fixtures/003-components/components/layout.foil"),
+        ),
+        (
+            "components/card.foil",
+            include_str!("fixtures/003-components/components/card.foil"),
+        ),
+        (
+            "components/badge.foil",
+            include_str!("fixtures/003-components/components/badge.foil"),
+        ),
+    ];
+    const PIECES: [&str; 18] = [
+        "{title}",
+        "{href}",
+        "{featured}",
+        "@slot\n",
+        "\n",
+        "  ",
+        "Card ",
+        "Badge ",
+        "Layout",
+        "Card",
+        "</style>",
+        "<script>",
+        "\"",
+        "\\",
+        ".",
+        ",",
+        "[",
+        "$brand",
+    ];
+    let mut random = Random(0xA076_1D64_78BD_642F);
+    let mut compiled = 0;
+    for round in 0..40_000 {
+        let mut sources = FILES.map(|(_, source)| source.to_owned());
+        let changed = round % FILES.len();
+        let mut bytes = sources[changed].as_bytes().to_vec();
+        for _ in 0..=random.below(2) {
+            let at = random.below(bytes.len() + 1);
+            let to = (at + random.below(10)).min(bytes.len());
+            if random.below(3) == 0 {
+                drop(bytes.drain(at..to));
+            } else {
+                let piece = PIECES[random.below(PIECES.len())];
+                bytes.splice(at..at, piece.bytes());
+            }
+        }
+        sources[changed] = String::from_utf8_lossy(&bytes).into_owned();
+
+        let mut library = Library::default();
+        library.add_page(FILES[0].0, &sources[0]);
+        for (file, source) in FILES.iter().zip(&sources).skip(1) {
+            library.add_component(file.0, source);
+        }
+        let Ok(site) = library.finish() else {
+            continue;
+        };
+        for (_, page) in site.pages() {
+            if let Ok(page) = page {
+                check_output(&page.html, &sources[changed]);
+                compiled += 1;
+            }
+        }
+    }
     assert!(compiled > 1_000, "only {compiled} compiled");
 }
 

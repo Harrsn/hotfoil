@@ -11,7 +11,11 @@ mod parser;
 mod span;
 mod tags;
 
-pub use ast::{Ast, Attr, Children, Element, Node, NodeKind, Page, Parts, Str, ThemeToken};
+pub use ast::{
+    Ast, Attr, Call, Children, Element, Node, NodeKind, Page, Part, Parts, Prop, PropType, Str,
+    ThemeToken, Use,
+};
 pub use diagnostic::Diagnostic;
 pub use parser::{MAX_DEPTH, MAX_DIAGNOSTICS, MAX_SOURCE_BYTES, ParseResult, parse};
 pub use span::{LineCol, Span};
+pub use tags::{closest, is_element};
