@@ -1,0 +1,23 @@
+@page
+  title: Harbor Coffee
+  description: Small-batch coffee, roasted on Tuesdays.
+
+@use "components/card.foil" as Card
+@data coffees from "data/coffees.toml"
+
+@style
+  .grid
+    display: grid
+    gap: 1.5rem
+    grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr))
+
+header
+  h1 "Harbor Coffee"
+  p "Roasted on Tuesdays. Gone by Friday."
+
+main.grid
+  @for coffee in coffees
+    Card title={coffee.name} href="/coffee/{coffee.slug}"
+      p "{coffee.notes}"
+      @if coffee.sold_out
+        strong "Sold out"

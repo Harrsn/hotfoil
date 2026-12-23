@@ -1,0 +1,107 @@
+# Architecture
+
+HotFoil is a compiler and a web server that share one data structure: an immutable, content-addressed **release**. The compiler produces releases, the store keeps them and the server swaps between them.
+
+```mermaid
+flowchart LR
+  src[".foil source"] --> lex[Lexer] --> parse[Parser] --> ast[AST]
+  ast --> resolve["Resolve<br/>imports, data, tokens"]
+  resolve --> lower["Lower and optimize<br/>scope CSS, fold static nodes"]
+  lower --> emit["Emit HTML and CSS"]
+  img["Images, fonts"] --> assets["Asset pipeline<br/>AVIF, WebP, hashing"]
+  emit --> rel["Release<br/>manifest + blobs"]
+  assets --> rel
+  rel --> dev["Dev server"]
+  rel --> dep["hotfoil deploy"] --> store["Remote store"] --> prod["Server<br/>h1, h2, h3"]
+```
+
+## Crates
+
+| Crate | Owns | Must not | Phase |
+|---|---|---|---|
+| `hotfoil-syntax` | Lexer, parser, AST, spans, diagnostics | Do I/O or know about HTML | 1 |
+| `hotfoil-compiler` | Resolution, lowering, optimization, HTML and CSS output | Do I/O | 1 |
+| `hotfoil-server` | Route table, HTTP, dev reload, later TLS | Parse `.foil` | 1 |
+| `hotfoil` | CLI, file watching, wiring | Hold logic worth testing alone | 1 |
+| `hotfoil-assets` | Image encoding, minification, precompression, cache | Run on the hot rebuild path | 3 |
+| `hotfoil-deploy` | Store, manifests, deploy protocol, signing | Serve public traffic | 5 |
+
+Later crates are created when their phase starts. Dependencies point one way: `hotfoil` → `compiler` → `syntax`. The server never depends on the compiler, so a serving-only build stays possible.
+
+## Compiler
+
+1. **Parse.** A hand-written, single-pass lexer and recursive-descent parser. AST nodes live in one `Vec`, refer to each other by `u32` index and borrow their text from the source. Nothing is copied until output.
+2. **Resolve** (Phase 2). Load components and data, check props, build the dependency graph.
+3. **Lower.** Validate elements and attributes, substitute theme tokens, scope component CSS. Subtrees with no dynamic parts fold into a single string, so a loop body is mostly `memcpy`.
+4. **Emit.** Append to one preallocated buffer. Escaping happens here and only here, by context: text, attribute, URL or CSS.
+
+Phase 1 collapses steps 2 to 4 into one walk. That is intended; do not add an intermediate representation until components need one.
+
+**Scoping.** A page's own CSS is already isolated because the page is its own document. Component classes get a short content-hash suffix at compile time, which costs nothing in the browser.
+
+**Parallelism and incrementality** (Phase 2). Pages compile independently across cores. A cache key is the hash of a page's inputs, its transitive dependencies and the compiler version. A change recompiles only the pages that reach it in the dependency graph.
+
+**Errors** are values with spans. The parser recovers at the next line of equal or lower indentation, so one run reports every error.
+
+## Assets
+
+AVIF encoding takes far longer than compiling a page, so it never blocks a rebuild. Development serves the original image. `build` encodes in parallel and caches by `hash(input bytes, settings, encoder version)`. Unchanged images are never encoded twice.
+
+## Release and store
+
+```text
+/var/lib/hotfoil/<site>/
+  blobs/<blake3>            immutable file contents, plus .br and .zst variants
+  releases/<id>.json        path → blob hash, content type, headers
+  current                   the active release id
+```
+
+Going live is a single rename of `current`, then an atomic pointer swap in memory. A request holds the release it started with until it finishes, so it can never see half a deploy.
+
+A visitor may load the old HTML just before a swap and request its CSS just after. The server therefore keeps answering hashed asset URLs from recent releases, until garbage collection removes them. HTML paths always come from the current release.
+
+## Server
+
+- Requests look up a prebuilt table of path → bytes and headers. URLs are never joined to filesystem paths, which removes path traversal as a class of bug.
+- Response bodies are precompressed at build time. The hot path allocates nothing for the body.
+- HTML is revalidated by ETag. Hashed assets are cached for a year as `immutable`.
+- TCP (HTTP/1.1 and HTTP/2) and QUIC (HTTP/3) are listeners behind one internal `serve(request) -> response` function. HTTP/3 is advertised through `Alt-Svc`. If UDP is blocked, clients stay on HTTP/2.
+- Certificates come from ACME by default. HTTP/3 always requires TLS, so the dev server uses plain HTTP/1.1.
+
+## Deploy protocol
+
+1. The client sends the release manifest.
+2. The server replies with the blob hashes it does not have.
+3. The client uploads those blobs. The server verifies each hash.
+4. The client commits. The server checks that every blob exists, syncs to disk, and swaps.
+
+Each step can be repeated safely, and nothing is visible before step 4. Requests are signed with a per-user Ed25519 key, and include a timestamp and nonce to stop replay. Git push is a thin layer on top: a hook that builds and runs the same protocol.
+
+## Dynamic features
+
+SQLite and WebAssembly functions are optional Cargo features and are off in the default binary. Static routes never pass through them. A function has a memory limit, a time limit and no ambient access to files or network.
+
+## Where speed does and does not come from
+
+- For distant visitors, network round trips outweigh everything a single server does. The answer is replicas near users, or a CDN in front, and content-addressed releases make both simple.
+- HTTP/3 mainly helps on lossy and mobile networks. On a good connection expect little difference from HTTP/2.
+- The largest win for most visitors is sending fewer bytes and no JavaScript.
+
+## Performance budgets
+
+These are targets, not measurements. Phase 1 adds benchmarks for the first two rows.
+
+| Operation | Target |
+|---|---|
+| Compile one 10 KB page, in memory | under 1 ms |
+| Save to reload event sent, one page | under 10 ms, including debounce |
+| Cold build, 10,000 text pages, 8 cores | under 1 s |
+| Server processing time per cached request, p99 | under 100 µs |
+| Default release binary, stripped | under 15 MB |
+
+## Security rules
+
+- The dev server binds to `127.0.0.1` and rejects unexpected `Host` headers, which blocks DNS rebinding.
+- All text and attribute output is escaped. There is no raw HTML in Phase 1.
+- `unsafe` is denied across the workspace. Lifting that needs an ADR and a benchmark.
+- Parsers get fuzz targets before 1.0.

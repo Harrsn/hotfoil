@@ -1,0 +1,14 @@
+@props
+  title: string
+  href: url
+
+// Styles here are scoped to this component by the compiler.
+@style
+  .card
+    padding: 1.25rem
+    border: 1px solid
+
+article.card
+  h2
+    a href={href} "{title}"
+  @slot

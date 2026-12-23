@@ -1,0 +1,17 @@
+[package]
+name = "hotfoil"
+description = "Website compiler, server and deployer in one binary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+hotfoil-compiler.workspace = true
+hotfoil-server.workspace = true
+hotfoil-syntax.workspace = true
+
+[lints]
+workspace = true

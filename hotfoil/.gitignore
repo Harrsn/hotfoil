@@ -1,0 +1,7 @@
+/target
+/dist
+.hotfoil/
+*.pem
+*.key
+.env
+.DS_Store

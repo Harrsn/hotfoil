@@ -1,0 +1,37 @@
+// Compiles with the Phase 1 grammar.
+@page
+  title: Hello from HotFoil
+  description: A page with no JavaScript and no closing tags.
+  lang: en
+
+@theme
+  ink: #1a1714
+  paper: #faf7f2
+  brand: #b3411e
+
+@style
+  body
+    margin: 0
+    color: $ink
+    background: $paper
+    font: 1.125rem/1.6 system-ui, sans-serif
+  main
+    max-width: 40rem
+    margin: 15vh auto
+    padding: 0 1.5rem
+  a
+    color: $brand
+    &:hover
+      text-decoration-thickness: 2px
+  @media (max-width: 30rem)
+    main
+      margin-top: 4rem
+
+main
+  h1 "Hello from HotFoil"
+  p "Write *little*. Ship **less**."
+  p#next.links "Read the "
+    a href=https://github.com/Harrsn/hotfoil "source"
+    " or edit "
+    code "index.foil"
+    " and watch this page reload."

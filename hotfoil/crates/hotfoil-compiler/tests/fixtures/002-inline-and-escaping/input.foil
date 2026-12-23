@@ -1,0 +1,8 @@
+@page
+  title: Fish & <Chips>
+  description: "Quoted" & escaped
+
+p "Fish & chips cost < $5 and *taste* **great**."
+p "Run `a < b`, see [the docs](/docs?a=1&b=2), escape \*stars\* and \"quotes\"."
+input type=checkbox checked data-label="a \"b\" & c"
+p "Braces are reserved, so write \{ and \}."

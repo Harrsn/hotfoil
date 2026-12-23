@@ -1,0 +1,11 @@
+[[coffees]]
+name = "Kiosk"
+slug = "kiosk"
+notes = "Cocoa, orange peel, toast."
+sold_out = false
+
+[[coffees]]
+name = "Low Tide"
+slug = "low-tide"
+notes = "Black tea, plum, brown sugar."
+sold_out = true

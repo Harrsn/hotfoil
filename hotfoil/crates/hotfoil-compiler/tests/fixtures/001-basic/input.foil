@@ -1,0 +1,24 @@
+@page
+  title: Basic
+  lang: en
+
+@theme
+  brand: #b3411e
+
+@style
+  a
+    color: $brand
+    &:hover
+      color: black
+  @media (max-width: 30rem)
+    .hero
+      padding: 0 1rem
+
+// A comment line. Comments never reach the output.
+main
+  .hero
+    h1 "Basic"
+    img src=/logo.svg alt="The logo" width=64 height=64
+  p#next.links.small "Read "
+    a href=https://example.com/docs "the docs"
+    "."
