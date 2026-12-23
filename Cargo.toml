@@ -15,6 +15,13 @@ hotfoil-syntax = { path = "crates/hotfoil-syntax", version = "0.0.1" }
 hotfoil-compiler = { path = "crates/hotfoil-compiler", version = "0.0.1" }
 hotfoil-server = { path = "crates/hotfoil-server", version = "0.0.1" }
 
+clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+http-body-util = { version = "0.1.5", default-features = false, features = ["channel"] }
+hyper = { version = "1.13", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
+notify = "9.0"
+tokio = { version = "1.55", default-features = false, features = ["fs", "io-util", "net", "rt", "sync", "time"] }
+
 # Development only. Plots and parallel analysis are off to keep the build small.
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 
