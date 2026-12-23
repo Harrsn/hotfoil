@@ -13,5 +13,5 @@ mod tags;
 
 pub use ast::{Ast, Attr, Children, Element, Node, NodeKind, Page, Parts, Str, ThemeToken};
 pub use diagnostic::Diagnostic;
-pub use parser::{MAX_DEPTH, MAX_SOURCE_BYTES, ParseResult, parse};
+pub use parser::{MAX_DEPTH, MAX_DIAGNOSTICS, MAX_SOURCE_BYTES, ParseResult, parse};
 pub use span::{LineCol, Span};

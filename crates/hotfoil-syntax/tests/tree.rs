@@ -186,6 +186,11 @@ fn elements() {
 }
 
 #[test]
+fn attributes_with_values_keep_their_case() {
+    assert_eq!(body("p dataX=1 aB=\"\""), "p dataX=<1> aB=<>\n");
+}
+
+#[test]
 fn blocks_close_at_any_lower_level() {
     assert_eq!(
         body("main\n  ul\n    li\n      b\n  p\nfooter\n"),
@@ -250,6 +255,9 @@ fn spans_point_at_the_source() {
         panic!("not an element")
     };
     assert_eq!(at(ast.attrs(&element)[0].span), "hidden");
+    let theme = valid("@theme\n  ink:  #111  \n").theme;
+    assert_eq!((theme[0].span.start, theme[0].span.end), (9, 19));
+
     let inline: Vec<_> = ast.children(p).map(|n| at(n.span)).collect();
     assert_eq!(inline, ["a ", "*b*"]);
 }

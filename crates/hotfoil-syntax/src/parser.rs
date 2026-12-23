@@ -10,9 +10,11 @@ pub const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
 /// How deep elements, and separately style rules, can nest.
 pub const MAX_DEPTH: usize = 256;
 
+/// How many problems are reported before giving up on a file.
+///
 /// A hostile 4 MiB file can hold millions of errors. Nobody reads past the
 /// first few, and finding the line of each one costs a scan of the file.
-const MAX_DIAGNOSTICS: usize = 100;
+pub const MAX_DIAGNOSTICS: usize = 100;
 
 const DIRECTIVES: [&str; 3] = ["page", "style", "theme"];
 const PHASE_2_DIRECTIVES: [&str; 6] = ["data", "for", "if", "props", "slot", "use"];
@@ -452,7 +454,7 @@ impl<'s> Parser<'s> {
             self.report(start, end, format!("`{name}` needs a value"));
         } else if self.check_css(self.end - value.len()) {
             self.ast.theme.push(ThemeToken {
-                span: span(start, end),
+                span: span(start, self.end),
                 name,
                 value,
             });
@@ -586,6 +588,18 @@ impl<'s> Parser<'s> {
                 }
                 _ => self.bare_value()?,
             });
+        } else if name.bytes().any(|b| b.is_ascii_uppercase()) {
+            // Without this, `p Hello world` is a paragraph with two flags.
+            self.report(
+                start,
+                self.pos,
+                format!("flags are lowercase, found `{name}`"),
+            )
+            .help(format!(
+                "put text in double quotes; for a flag, write `{}`",
+                name.to_ascii_lowercase()
+            ));
+            return None;
         }
         self.ast.attrs.push(Attr {
             span: span(start, self.pos),

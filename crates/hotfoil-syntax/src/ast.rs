@@ -226,7 +226,7 @@ pub struct Page<'s> {
 /// One `name: value` line of `@theme`.
 #[derive(Clone, Copy, Debug)]
 pub struct ThemeToken<'s> {
-    /// The name.
+    /// The whole entry. The value ends where the span ends.
     pub span: Span,
     /// The name, without `--`.
     pub name: &'s str,
