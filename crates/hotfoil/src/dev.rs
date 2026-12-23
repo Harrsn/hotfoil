@@ -167,8 +167,8 @@ impl Watch {
         }
     }
 
-    /// Stops watching directories that were replaced, or are inside one that
-    /// was. The system would go on watching the old one.
+    /// Stops watching directories that were replaced. The system would go on
+    /// watching the old one.
     fn forget(&mut self, replaced: &[PathBuf]) {
         let stale: Vec<_> = self
             .directories
@@ -182,22 +182,20 @@ impl Watch {
         }
     }
 
-    /// Watches `public/` and every directory on the way to a component that
-    /// exists. Returns whether any of them is new.
+    /// Watches `public/` and every directory of the site that has components in
+    /// it, as far as they exist. Returns whether any of them is new.
+    ///
+    /// Each is watched as a whole from the top. Windows does not let anyone
+    /// rename a directory while one inside it is watched on its own.
     fn watch_directories(&mut self, components: &[PathBuf]) -> bool {
-        let public = self.root.join(PUBLIC);
-        let mut wanted: BTreeSet<_> = components
-            .iter()
-            .flat_map(|path| path.ancestors().skip(1))
-            .filter(|directory| {
-                directory.starts_with(&self.root)
-                    && *directory != self.root
-                    && !directory.starts_with(&public)
-            })
-            .map(Path::to_owned)
+        let tops = components.iter().filter_map(|path| {
+            let inside = path.strip_prefix(&self.root).ok()?;
+            Some(self.root.join(inside.components().next()?))
+        });
+        let wanted: BTreeSet<_> = tops
+            .chain([self.root.join(PUBLIC)])
+            .filter(|directory| directory.is_dir())
             .collect();
-        wanted.insert(public.clone());
-        wanted.retain(|directory| directory.is_dir());
 
         let unwanted: Vec<_> = self.directories.difference(&wanted).cloned().collect();
         for directory in unwanted {
@@ -209,20 +207,16 @@ impl Watch {
             if self.directories.contains(&directory) {
                 continue;
             }
-            let mode = if directory == public {
-                RecursiveMode::Recursive
-            } else {
-                RecursiveMode::NonRecursive
-            };
-            if let Err(error) = self.watcher.watch(&directory, mode) {
-                complain(&format!(
+            match self.watcher.watch(&directory, RecursiveMode::Recursive) {
+                Ok(()) => {
+                    self.directories.insert(directory);
+                    any_new = true;
+                }
+                Err(error) => complain(&format!(
                     "warning: cannot watch {}: {error}",
                     directory.display()
-                ));
-                continue;
+                )),
             }
-            self.directories.insert(directory);
-            any_new = true;
         }
         any_new
     }
