@@ -49,3 +49,16 @@ jobs:
             echo "binary is dynamically linked" >&2
             exit 1
           fi
+
+  # The Phase 1 exit test: a 10 KB page in under 1 ms on this machine.
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo bench -p hotfoil-compiler
+      - name: Check the median
+        run: |
+          file=target/criterion/compile/page_10kb/new/estimates.json
+          median=$(jq '.median.point_estimate' "$file")
+          echo "median: $median ns"
+          jq -e '.median.point_estimate < 1000000' "$file"

@@ -89,7 +89,7 @@ SQLite and WebAssembly functions are optional Cargo features and are off in the 
 
 ## Performance budgets
 
-These are targets, not measurements. Phase 1 adds benchmarks for the first two rows.
+These are targets, not measurements. The first two rows have benchmarks: see [`bench/`](bench).
 
 | Operation | Target |
 |---|---|

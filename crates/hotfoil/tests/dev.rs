@@ -1,0 +1,110 @@
+//! `hotfoil dev`, from saving a file to the browser's reload event.
+
+// `clippy.toml` allows these in `#[test]` functions, but not in their helpers.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::fs;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use common::{Dev, directory, page};
+
+/// Fetches `path` until the response contains `text`.
+#[track_caller]
+fn eventually(dev: &Dev, path: &str, text: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let response = dev.get(path);
+        if response.contains(text) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "no {text:?} in {response}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn saving_a_file_reloads_the_page() {
+    let dir = directory("saving_a_file");
+    fs::write(dir.join("index.foil"), page("before")).unwrap();
+    let dev = Dev::start(&dir);
+    assert!(dev.get("/").contains("<p>before</p>"));
+
+    let mut reloads = dev.open("/");
+    fs::write(dir.join("index.foil"), page("after")).unwrap();
+    reloads.wait();
+    eventually(&dev, "/", "<p>after</p>");
+}
+
+#[test]
+fn replacing_a_file_reloads_the_page() {
+    // Many editors write a temporary file and rename it over the original.
+    let dir = directory("replacing_a_file");
+    fs::write(dir.join("index.foil"), page("before")).unwrap();
+    let dev = Dev::start(&dir);
+    let mut reloads = dev.open("/");
+    fs::write(dir.join(".index.foil.tmp"), page("after")).unwrap();
+    fs::rename(dir.join(".index.foil.tmp"), dir.join("index.foil")).unwrap();
+    reloads.wait();
+    eventually(&dev, "/", "<p>after</p>");
+}
+
+#[test]
+fn errors_are_shown_and_the_next_good_save_recovers() {
+    let dir = directory("errors_are_shown");
+    fs::write(dir.join("index.foil"), "mian \"<b>\"\n").unwrap();
+    let dev = Dev::start(&dir);
+    let response = dev.get("/");
+    assert!(response.starts_with("HTTP/1.1 500 "));
+    assert!(response.contains("index.foil:1:1: error: unknown tag `mian`"));
+    assert!(response.contains("&lt;b>") && !response.contains("<b>"));
+
+    let mut reloads = dev.open("/");
+    fs::write(dir.join("index.foil"), page("fixed")).unwrap();
+    reloads.wait();
+    eventually(&dev, "/", "<p>fixed</p>");
+}
+
+#[test]
+fn pages_and_public_files_come_and_go() {
+    let dir = directory("pages_and_public_files");
+    fs::write(dir.join("index.foil"), page("home")).unwrap();
+    let dev = Dev::start(&dir);
+
+    fs::write(dir.join("about.foil"), page("about")).unwrap();
+    eventually(&dev, "/about", "<p>about</p>");
+    fs::remove_file(dir.join("about.foil")).unwrap();
+    eventually(&dev, "/about", "HTTP/1.1 404 ");
+
+    // `public/` does not exist when the server starts.
+    let nested = dir.join("public/css");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("a.css"), "one").unwrap();
+    eventually(&dev, "/css/a.css", "\r\n\r\none");
+    let mut reloads = dev.open("/");
+    fs::write(nested.join("a.css"), "three").unwrap();
+    reloads.wait();
+    eventually(&dev, "/css/a.css", "\r\n\r\nthree");
+
+    // A replaced directory has to be watched again.
+    fs::remove_dir_all(dir.join("public")).unwrap();
+    eventually(&dev, "/css/a.css", "HTTP/1.1 404 ");
+    fs::create_dir_all(dir.join("public")).unwrap();
+    fs::write(dir.join("public/b.txt"), "b").unwrap();
+    eventually(&dev, "/b.txt", "\r\n\r\nb");
+    fs::write(dir.join("public/b.txt"), "changed").unwrap();
+    eventually(&dev, "/b.txt", "\r\n\r\nchanged");
+}
+
+#[test]
+fn a_directory_that_does_not_exist_is_an_error() {
+    let output = Command::new(env!("CARGO_BIN_EXE_hotfoil"))
+        .args(["dev", "no-such-directory"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let message = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(message.starts_with("error: cannot read no-such-directory: "));
+}

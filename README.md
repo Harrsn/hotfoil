@@ -2,7 +2,7 @@
 
 Write a page in a few indented lines. Compile it to plain HTML and CSS. Serve it and deploy it from the same binary.
 
-> **Status: pre-alpha.** The parser and the compiler work as Rust libraries. So does the dev server. The `hotfoil` commands are not written yet. Follow [ROADMAP.md](ROADMAP.md).
+> **Status: pre-alpha.** Phase 1 works: you can write pages in `.foil`, preview them with live reload and build them to plain files. Components, assets, the production server and deploys come next. Follow [ROADMAP.md](ROADMAP.md).
 
 ```foil
 @page
@@ -21,7 +21,7 @@ main
   a href=/docs "Read the docs"
 ```
 
-## What it will do
+## Where it is going
 
 - **Compile** `.foil` files to HTML and CSS, with no JavaScript unless you add some.
 - **Serve** the result from memory over HTTP/1.1, HTTP/2 and HTTP/3, with automatic TLS.
@@ -38,8 +38,20 @@ You need [rustup](https://rustup.rs). It installs the pinned toolchain on first 
 git clone https://github.com/Harrsn/hotfoil
 cd hotfoil
 cargo test --workspace
-cargo run -- --help
+cargo install --path crates/hotfoil
 ```
+
+## Use it
+
+```sh
+hotfoil dev examples/hello      # http://127.0.0.1:4600, reloads on save
+hotfoil build examples/hello    # writes dist/
+```
+
+- `index.foil` becomes `/` and `about.foil` becomes `/about`, written as `about/index.html`. Only `.foil` files directly in the site directory are pages for now.
+- Files in `public/` are copied as they are, so `public/logo.svg` is `/logo.svg`. Symlinks that lead out of `public/` are skipped, and so are symlinks to directories.
+- `dev` listens on `127.0.0.1` only. Use `--port` to change the port. If a page has an error, the browser shows it until the next good save.
+- `build` replaces the output directory as a whole, and only if every page compiles. It refuses to replace a directory that it did not write, which it recognizes by a `.hotfoil-build` file inside.
 
 ## Performance
 

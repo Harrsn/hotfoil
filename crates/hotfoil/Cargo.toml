@@ -9,9 +9,19 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+clap.workspace = true
 hotfoil-compiler.workspace = true
 hotfoil-server.workspace = true
 hotfoil-syntax.workspace = true
+notify.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "reload"
+harness = false
 
 [lints]
 workspace = true
