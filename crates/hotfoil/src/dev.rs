@@ -1,11 +1,13 @@
 //! `hotfoil dev`: watch, rebuild and serve.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use hotfoil_server::{DevServer, Publisher, Site};
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::event::ModifyKind;
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::project::{PUBLIC, Project, count};
 use crate::{complain, say};
@@ -26,7 +28,7 @@ pub(crate) fn run(dir: &Path, port: u16) -> Result<(), String> {
     let mut watch = Watch::start(&root)
         .map_err(|error| format!("error: cannot watch {}: {error}", dir.display()))?;
 
-    let (site, summary) = build(&watch.root);
+    let (site, summary) = watch.build();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -65,9 +67,9 @@ impl Summary {
     }
 }
 
-fn build(root: &Path) -> (Site, Summary) {
+fn build(root: &Path, components: &mut Vec<PathBuf>) -> (Site, Summary) {
     let started = Instant::now();
-    match Project::load(root) {
+    match Project::load(root, components) {
         Ok(project) => {
             let took = started.elapsed().as_secs_f64() * 1000.0;
             let pages = count(project.pages.len(), "page");
@@ -87,7 +89,8 @@ fn build(root: &Path) -> (Site, Summary) {
 
 struct Watch {
     root: PathBuf,
-    public: PathBuf,
+    /// The directories being watched besides the root.
+    directories: BTreeSet<PathBuf>,
     watcher: RecommendedWatcher,
     events: Events,
 }
@@ -103,61 +106,119 @@ impl Watch {
             }
         })?;
         watcher.watch(root, RecursiveMode::NonRecursive)?;
-        let mut watch = Self {
+        Ok(Self {
             root: root.to_owned(),
-            public: root.join(PUBLIC),
+            directories: BTreeSet::new(),
             watcher,
             events,
-        };
-        watch.watch_public();
-        Ok(watch)
+        })
+    }
+
+    /// Builds, and watches the directories that the result depends on.
+    fn build(&mut self) -> (Site, Summary) {
+        loop {
+            let mut components = Vec::new();
+            let result = build(&self.root, &mut components);
+            // A file in a directory that was not watched yet could have changed
+            // after it was read, so read everything again.
+            if !self.watch_directories(&components) {
+                return result;
+            }
+        }
     }
 
     /// Rebuilds after every change. Returns only if watching stops.
     fn rebuild(&mut self, publisher: &Publisher) {
-        while let Some(public_changed) = self.wait() {
-            if public_changed {
-                self.watch_public();
-            }
-            let (site, summary) = build(&self.root);
-            // Reading files, or saving one unchanged, can cause events too.
+        while let Some(replaced) = self.wait() {
+            self.forget(&replaced);
+            let (site, summary) = self.build();
+            // Saving a file unchanged causes events too.
             if publisher.publish(site) {
                 summary.print();
             }
         }
     }
 
-    /// Waits for a change and for the events after it to settle. Returns
-    /// whether `public/` itself was among them, or `None` at the end.
-    fn wait(&self) -> Option<bool> {
-        let mut public_changed = self.is_public(&self.events.recv().ok()?);
+    /// Waits for a change and for the events after it to settle. Returns the
+    /// paths that were created, removed or renamed, or `None` at the end.
+    fn wait(&self) -> Option<Vec<PathBuf>> {
+        let mut replaced = self.replaced(self.events.recv().ok()?);
         let deadline = Instant::now() + LONGEST_WAIT;
         while Instant::now() < deadline {
             match self.events.recv_timeout(QUIET) {
-                Ok(event) => public_changed |= self.is_public(&event),
+                Ok(event) => replaced.extend(self.replaced(event)),
                 Err(_) => break,
             }
         }
-        Some(public_changed)
+        Some(replaced)
     }
 
-    fn is_public(&self, event: &notify::Result<Event>) -> bool {
+    fn replaced(&self, event: notify::Result<Event>) -> Vec<PathBuf> {
         match event {
-            Ok(event) => event.paths.contains(&self.public),
-            // Events may have been lost, so assume the most.
-            Err(_) => true,
+            // Windows reports a directory as modified when something in it
+            // changes, or even when it starts being watched. Watching it again
+            // for that would never end.
+            Ok(event) => match event.kind {
+                EventKind::Modify(kind) if !matches!(kind, ModifyKind::Name(_)) => Vec::new(),
+                _ => event.paths,
+            },
+            // Events may have been lost, so assume that everything changed.
+            Err(_) => vec![self.root.clone()],
         }
     }
 
-    /// Starts watching `public/`, or starts over if it was replaced.
-    fn watch_public(&mut self) {
-        let _ = self.watcher.unwatch(&self.public);
-        if !self.public.is_dir() {
-            return;
+    /// Stops watching directories that were replaced. The system would go on
+    /// watching the old one.
+    fn forget(&mut self, replaced: &[PathBuf]) {
+        let stale: Vec<_> = self
+            .directories
+            .iter()
+            .filter(|directory| replaced.iter().any(|path| directory.starts_with(path)))
+            .cloned()
+            .collect();
+        for directory in stale {
+            let _ = self.watcher.unwatch(&directory);
+            self.directories.remove(&directory);
         }
-        if let Err(error) = self.watcher.watch(&self.public, RecursiveMode::Recursive) {
-            complain(&format!("warning: cannot watch {PUBLIC}/: {error}"));
+    }
+
+    /// Watches `public/` and every directory of the site that has components in
+    /// it, as far as they exist. Returns whether any of them is new.
+    ///
+    /// Each is watched as a whole from the top. Windows does not let anyone
+    /// rename a directory while one inside it is watched on its own.
+    fn watch_directories(&mut self, components: &[PathBuf]) -> bool {
+        let tops = components.iter().filter_map(|path| {
+            let inside = path.strip_prefix(&self.root).ok()?;
+            Some(self.root.join(inside.components().next()?))
+        });
+        let wanted: BTreeSet<_> = tops
+            .chain([self.root.join(PUBLIC)])
+            .filter(|directory| directory.is_dir())
+            .collect();
+
+        let unwanted: Vec<_> = self.directories.difference(&wanted).cloned().collect();
+        for directory in unwanted {
+            let _ = self.watcher.unwatch(&directory);
+            self.directories.remove(&directory);
         }
+        let mut any_new = false;
+        for directory in wanted {
+            if self.directories.contains(&directory) {
+                continue;
+            }
+            match self.watcher.watch(&directory, RecursiveMode::Recursive) {
+                Ok(()) => {
+                    self.directories.insert(directory);
+                    any_new = true;
+                }
+                Err(error) => complain(&format!(
+                    "warning: cannot watch {}: {error}",
+                    directory.display()
+                )),
+            }
+        }
+        any_new
     }
 }
 
@@ -167,28 +228,56 @@ mod tests {
 
     use super::*;
 
-    /// On Linux, reading a watched file is an event as well. Rebuilding reads
-    /// every file, so reacting to those would rebuild forever.
+    /// On Linux, reading a watched file is an event as well, and on Windows so
+    /// is starting to watch a directory. Reacting to either would never end.
     #[test]
-    fn building_does_not_cause_another_build() {
+    fn building_does_not_cause_builds_forever() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/watch-test");
         fs::create_dir_all(root.join(PUBLIC)).unwrap();
         fs::write(root.join(PUBLIC).join("a.txt"), "a").unwrap();
         fs::write(root.join("index.foil"), "@page\n  title: T\n").unwrap();
         let mut watch = Watch::start(&root.canonicalize().unwrap()).unwrap();
-        // Let events from the writes above arrive, where the system delays them.
-        while watch
-            .events
-            .recv_timeout(Duration::from_millis(500))
-            .is_ok()
-        {}
+        assert!(matches!(watch.build().1, Summary::Compiled(_)));
 
-        assert!(matches!(build(&watch.root).1, Summary::Compiled(_)));
-        let event = watch.events.recv_timeout(Duration::from_millis(500));
-        assert!(event.is_err(), "{event:?}");
+        // Events from the writes above can arrive late, but they have to end.
+        let mut builds = 0;
+        while let Ok(event) = watch.events.recv_timeout(Duration::from_millis(500)) {
+            builds += 1;
+            assert!(builds < 20, "still building because of {event:?}");
+            let replaced = watch.replaced(event);
+            watch.forget(&replaced);
+            watch.build();
+        }
 
-        fs::write(watch.root.join("index.foil"), "@page\n  title: U\n").unwrap();
-        assert_eq!(watch.wait(), Some(false));
-        watch.watch_public();
+        let index = watch.root.join("index.foil");
+        fs::write(&index, "@page\n  title: U\n").unwrap();
+        assert!(watch.wait().is_some());
+    }
+
+    #[test]
+    fn only_replacing_a_directory_means_watching_it_again() {
+        use notify::event::{CreateKind, DataChange, MetadataKind, RemoveKind, RenameMode};
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let watch = Watch::start(root).unwrap();
+        let count = |kind| {
+            let event = Event::new(kind).add_path(root.join(PUBLIC));
+            watch.replaced(Ok(event)).len()
+        };
+        for kind in [
+            EventKind::Any,
+            EventKind::Create(CreateKind::Any),
+            EventKind::Remove(RemoveKind::Any),
+            EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
+        ] {
+            assert_eq!(count(kind), 1, "{kind:?}");
+        }
+        for kind in [
+            ModifyKind::Any,
+            ModifyKind::Data(DataChange::Any),
+            ModifyKind::Metadata(MetadataKind::Any),
+        ] {
+            assert_eq!(count(EventKind::Modify(kind)), 0, "{kind:?}");
+        }
     }
 }

@@ -1,9 +1,12 @@
 //! Compiles every fixture and compares the output byte for byte.
 
+// `clippy.toml` allows this in `#[test]` functions, but not in their helpers.
+#![allow(clippy::unwrap_used)]
+
 use std::fs;
 use std::path::Path;
 
-use hotfoil_compiler::compile;
+use hotfoil_compiler::{Library, Problem, compile};
 
 #[test]
 fn golden_files() {
@@ -19,26 +22,45 @@ fn golden_files() {
 
     let mut failures = String::new();
     for directory in &directories {
-        let source = fs::read_to_string(directory.join("input.foil")).unwrap();
         let expected = fs::read_to_string(directory.join("expected.html")).unwrap();
         let name = directory.file_name().unwrap().to_string_lossy();
-        match compile(&source) {
-            Ok(page) if page.html == expected => {}
-            Ok(page) => {
-                failures += &format!(
-                    "{name}\n  expected {expected:?}\n  found    {:?}\n",
-                    page.html
-                );
+        match compile_site(directory) {
+            Ok(html) if html == expected => {}
+            Ok(html) => {
+                failures += &format!("{name}\n  expected {expected:?}\n  found    {html:?}\n");
             }
             Err(problems) => {
                 for problem in problems {
-                    failures += &problem.render(&format!("{name}/input.foil"), &source);
-                    failures.push('\n');
+                    failures += &format!("{name}: {}\n", problem.report);
                 }
             }
         }
     }
     assert!(failures.is_empty(), "\n{failures}");
+}
+
+/// Compiles `input.foil` with the components next to it.
+fn compile_site(directory: &Path) -> Result<String, Vec<Problem>> {
+    let read = |path: &str| fs::read_to_string(directory.join(path)).unwrap();
+    let mut sources = vec![("input.foil".to_owned(), read("input.foil"))];
+    loop {
+        let mut library = Library::default();
+        let (page, components) = sources.split_first().unwrap();
+        library.add_page(&page.0, &page.1);
+        for (path, source) in components {
+            library.add_component(path, source);
+        }
+        let missing: Vec<_> = library.missing().into_iter().map(str::to_owned).collect();
+        if missing.is_empty() {
+            let site = library.finish()?;
+            let (_, page) = site.pages().next().unwrap();
+            return page.map(|page| page.html);
+        }
+        sources.extend(missing.into_iter().map(|path| {
+            let source = read(&path);
+            (path, source)
+        }));
+    }
 }
 
 #[test]

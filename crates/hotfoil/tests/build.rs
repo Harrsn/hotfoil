@@ -93,7 +93,7 @@ fn errors_are_all_reported_and_keep_the_old_build() {
     fs::write(dir.join("bytes.foil"), b"@page\n\xff").unwrap();
     fs::write(dir.join("two words.foil"), page("x")).unwrap();
     let message = fails(&build(&dir, &[]));
-    assert!(message.contains("index.foil:4:4: error: unescaped `{`"));
+    assert!(message.contains("index.foil:4:4: error: expected `{name}`"));
     assert!(message.contains("about.foil:1:1: error: unknown tag `mian`"));
     assert!(message.contains("bytes.foil: error: source is not UTF-8 (at byte 6)"));
     assert!(message.contains("two words.foil: error: page names can use only"));
@@ -159,6 +159,74 @@ fn output_below_a_missing_directory_cannot_go_back_up() {
     let message = fails(&build(&dir, &["--out", "missing/../dist"]));
     assert!(message.contains("cannot use missing/../dist as output"));
     assert_eq!(names(&dir), ["index.foil"]);
+}
+
+#[test]
+fn components_are_read_from_subdirectories() {
+    let dir = directory("components_are_read");
+    fs::create_dir_all(dir.join("components/ui")).unwrap();
+    let uses = "@use \"components/card.foil\" as Card\n";
+    for name in ["index", "about"] {
+        let source = format!("{uses}{}Card \"in {name}\"\n", page("x"));
+        fs::write(dir.join(format!("{name}.foil")), source).unwrap();
+    }
+    fs::write(
+        dir.join("components/card.foil"),
+        "@use \"components/ui/box.foil\" as Box\nBox\n  @slot\n",
+    )
+    .unwrap();
+    fs::write(dir.join("components/ui/box.foil"), "section\n  @slot\n").unwrap();
+    succeeds(&build(&dir, &[]));
+    // Components are not pages.
+    assert_eq!(
+        names(&dir.join("dist")),
+        [".hotfoil-build", "about", "index.html"]
+    );
+    let html = fs::read_to_string(dir.join("dist/about/index.html")).unwrap();
+    assert!(html.contains("<section>in about</section>"));
+
+    // An error in a component is reported once, however many pages use it.
+    fs::write(dir.join("components/ui/box.foil"), "mian\n  @slot\n").unwrap();
+    let message = fails(&build(&dir, &[]));
+    let line = "components/ui/box.foil:1:1: error: unknown tag `mian`";
+    assert_eq!(message.matches(line).count(), 1, "{message}");
+
+    fs::remove_file(dir.join("components/ui/box.foil")).unwrap();
+    let message = fails(&build(&dir, &[]));
+    let line = "components/card.foil:1:1: error: cannot read `components/ui/box.foil`: ";
+    assert!(message.contains(line), "{message}");
+}
+
+#[test]
+fn a_long_chain_of_components_is_an_error() {
+    let dir = directory("long_chain");
+    fs::create_dir(dir.join("c")).unwrap();
+    let source = format!("@use \"c/0.foil\" as C\n{}C\n", page("x"));
+    fs::write(dir.join("index.foil"), source).unwrap();
+    for i in 0..5_000 {
+        let source = format!("@use \"c/{}.foil\" as C\nC\n", i + 1);
+        fs::write(dir.join(format!("c/{i}.foil")), source).unwrap();
+    }
+    fs::write(dir.join("c/5000.foil"), "p").unwrap();
+    let message = fails(&build(&dir, &[]));
+    assert!(
+        message.contains("components use each other more than 256 levels deep"),
+        "{message}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_component_cannot_be_a_link_out_of_the_site() {
+    let outer = directory("component_link");
+    let dir = outer.join("site");
+    fs::create_dir_all(dir.join("components")).unwrap();
+    fs::write(outer.join("secret.foil"), "p \"secret\"").unwrap();
+    std::os::unix::fs::symlink("../../secret.foil", dir.join("components/x.foil")).unwrap();
+    let source = format!("@use \"components/x.foil\" as X\n{}X\n", page("x"));
+    fs::write(dir.join("index.foil"), source).unwrap();
+    let message = fails(&build(&dir, &[]));
+    assert!(message.contains("it is a link to outside the site directory"));
 }
 
 #[test]

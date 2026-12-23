@@ -1,9 +1,14 @@
 //! What valid source parses to.
 
-use hotfoil_syntax::{Ast, Node, NodeKind, Str, parse};
+use hotfoil_syntax::{Ast, Node, NodeKind, Part, PropType, Str, parse};
 
 fn text(s: Str<'_>) -> String {
-    s.parts().collect()
+    s.parts()
+        .map(|part| match part {
+            Part::Text(text) => text.to_owned(),
+            Part::Value(name, _) => format!("${name}$"),
+        })
+        .collect()
 }
 
 fn write_node(ast: &Ast<'_>, node: &Node<'_>, depth: usize, out: &mut String) {
@@ -28,7 +33,18 @@ fn write_node(ast: &Ast<'_>, node: &Node<'_>, depth: usize, out: &mut String) {
         NodeKind::Emphasis => "em".into(),
         NodeKind::Strong => "strong".into(),
         NodeKind::Code(s) => format!("code <{}>", text(s)),
-        NodeKind::Link { url } => format!("link <{url}>"),
+        NodeKind::Link { url } => format!("link <{}>", text(url)),
+        NodeKind::Call(call) => {
+            let mut line = format!("call {}", call.name);
+            for arg in ast.args(&call) {
+                line += &match arg.value {
+                    Some(v) => format!(" {}=<{}>", arg.name, text(v)),
+                    None => format!(" {}", arg.name),
+                };
+            }
+            line
+        }
+        NodeKind::Slot => "slot".into(),
         NodeKind::Rule { prelude } => format!("rule <{prelude}>"),
         NodeKind::Declaration { property, value } => format!("decl <{property}> <{value}>"),
     };
@@ -214,6 +230,54 @@ fn inline_forms_nest() {
         "strong\n  link </c>\n    text <a >\n    code <b>\n"
     );
     assert_eq!(body(r#""`*a* [b] \` \\`""#), "code <*a* [b] ` \\>\n");
+}
+
+#[test]
+fn values() {
+    assert_eq!(
+        body(r#"a.x href={url} title="\{{a_1}\}" "**{b}** `{c}` [{d}](/{e}?x)""#),
+        "a .x href=<$url$> title=<{$a_1$}>\n  strong\n    text <$b$>\n  text < >\n  code <$c$>\n  text < >\n  link </$e$?x>\n    text <$d$>\n"
+    );
+}
+
+#[test]
+fn components() {
+    let source = "\
+@use \"components/ui/card.foil\" as Card
+@props
+  title: string
+  href: url = /
+  size: number = \"1 \\\"2\\\"\"
+  wide: bool
+main
+  Card title=\"x {title}\" wide \"text\"
+    @slot
+      p
+";
+    let ast = valid(source);
+    assert_eq!(ast.uses.len(), 1);
+    assert_eq!(
+        (ast.uses[0].path, ast.uses[0].name),
+        ("components/ui/card.foil", "Card")
+    );
+    let props: Vec<_> = ast
+        .props
+        .iter()
+        .map(|p| (p.name, p.kind, p.default.and_then(|d| d.value).map(text)))
+        .collect();
+    assert_eq!(
+        props,
+        [
+            ("title", PropType::String, None),
+            ("href", PropType::Url, Some("/".into())),
+            ("size", PropType::Number, Some("1 \"2\"".into())),
+            ("wide", PropType::Bool, None),
+        ]
+    );
+    assert_eq!(
+        outline(&ast, ast.body()),
+        "main\n  call Card title=<x $title$> wide\n    text <text>\n    slot\n      p\n"
+    );
 }
 
 #[test]

@@ -1,0 +1,19 @@
+@page
+  title: Components
+
+@use "components/layout.foil" as Layout
+@use "components/card.foil" as Card
+
+@theme
+  brand: #b3411e
+
+@style
+  .grid
+    display: grid
+
+Layout title="Harbor & Co"
+  .grid.card
+    Card title="Kiosk" href=/coffee/kiosk tone=dark featured
+      p "Cocoa, *orange* peel."
+    Card title="Low \{Tide\}" href="/coffee/low-tide?a=1&b=2" "Sold out"
+    Card title=Plain href=/plain

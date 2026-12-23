@@ -1,0 +1,8 @@
+@use "components/badge.foil" as Badge
+@props
+  title: string
+
+header
+  Badge text="{title}!"
+main
+  @slot

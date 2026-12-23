@@ -97,12 +97,18 @@ fn heads() {
             "<p>",
             "1:1: expected an element, a directive or quoted text, found `<` | put text in double quotes",
         ),
-        ("Card", "1:1: components arrive in Phase 2"),
         (
-            "Button \"x\"",
-            "1:1: components arrive in Phase 2 | for the HTML element, write `button`",
+            "Card.wide",
+            "1:5: components do not take `.class` or `#id` | put the call inside an element that has them",
         ),
-        ("{x}", "1:1: interpolation arrives in Phase 2"),
+        (
+            "Card_x",
+            "1:5: expected a space after the component name, found `_`",
+        ),
+        (
+            "{x}",
+            "1:1: `{…}` has to be inside quotes here | for example `\"{title}\"`",
+        ),
     ]);
 }
 
@@ -129,7 +135,15 @@ fn attributes() {
         ),
         (
             "a href=/{x}",
-            "1:9: interpolation arrives in Phase 2 | for a literal brace, quote the value and write `\\{`",
+            "1:9: a value without quotes cannot contain `{` | quote the whole value",
+        ),
+        (
+            "a href={x}y",
+            "1:8: a value without quotes cannot mix `{…}` and text | quote the whole value",
+        ),
+        (
+            "a href={x",
+            "1:8: expected `{name}` | for a literal brace, write `\\{`",
         ),
         (
             "a href=x}",
@@ -139,7 +153,10 @@ fn attributes() {
             "a href=x\"y\"",
             "1:9: a value without quotes cannot contain `\"` | quote the whole value",
         ),
-        ("p {x}", "1:3: interpolation arrives in Phase 2"),
+        (
+            "p {x}",
+            "1:3: `{…}` has to be inside quotes here | for example `\"{title}\"`",
+        ),
         (
             "p Hello world",
             "1:3: flags are lowercase, found `Hello` | put text in double quotes; for a flag, write `hello`",
@@ -166,7 +183,11 @@ fn attributes() {
         ),
         (
             "a title=\"{\"",
-            "1:10: unescaped `{` | write `\\{`; interpolation arrives in Phase 2",
+            "1:10: expected `{name}` | for a literal brace, write `\\{`",
+        ),
+        (
+            "a title=\"}\"",
+            "1:10: `}` without a matching `{` | for a literal brace, write `\\}`",
         ),
         (
             "a title=\"\\*\"",
@@ -217,20 +238,36 @@ fn text() {
             format!("1:10: invalid character in a link URL, found `\\` | {encode}"),
         ),
         (
-            r#"p "[a](/{b})""#,
-            "1:9: interpolation arrives in Phase 2 | for a literal brace, write `%7B`".into(),
+            r#"p "[a](/{b)""#,
+            "1:9: expected `{name}` | for a literal brace, write `\\{`".into(),
         ),
         (
-            r#"p "{x}""#,
-            "1:4: unescaped `{` | write `\\{`; interpolation arrives in Phase 2".into(),
+            r#"p "{ x }""#,
+            "1:4: expected `{name}` | for a literal brace, write `\\{`".into(),
+        ),
+        (
+            r#"p "{}""#,
+            "1:4: expected `{name}` | for a literal brace, write `\\{`".into(),
+        ),
+        (
+            r#"p "{Name}""#,
+            "1:4: expected `{name}` | for a literal brace, write `\\{`".into(),
+        ),
+        (
+            r#"p "{a.b}""#,
+            "1:4: data fields arrive later in Phase 2".into(),
         ),
         (
             r#"p "x}""#,
-            "1:5: unescaped `}` | write `\\}`; interpolation arrives in Phase 2".into(),
+            "1:5: `}` without a matching `{` | for a literal brace, write `\\}`".into(),
         ),
         (
             r#"p "`{`""#,
-            "1:5: unescaped `{` | write `\\{`; interpolation arrives in Phase 2".into(),
+            "1:5: expected `{name}` | for a literal brace, write `\\{`".into(),
+        ),
+        (
+            r#"p "`}`""#,
+            "1:5: `}` without a matching `{` | for a literal brace, write `\\}`".into(),
         ),
         (
             r#"p "a\n""#,
@@ -265,11 +302,11 @@ fn directives() {
         ),
         (
             "@media",
-            "1:1: unknown directive `@media` | the directives are `@page`, `@theme` and `@style`",
+            "1:1: unknown directive `@media` | the directives are `@page`, `@theme`, `@style`, `@use`, `@props` and `@slot`",
         ),
         (
             "main\n  @style\n    a\n      b: c",
-            "2:3: directives are allowed only at the top level",
+            "2:3: `@style` is allowed only at the top level",
         ),
         ("@style x", "1:7: nothing can follow `@style` on its line"),
         (
@@ -281,16 +318,118 @@ fn directives() {
             "2:1: a file can have only one `@theme`",
         ),
         (
-            "main\n  @for a in b\n    p \"{a}\"",
+            "main\n  @for a in b\n    p \"{\"",
             "2:3: `@for` arrives in Phase 2",
         ),
     ]);
-    for name in ["props", "use", "slot", "data", "for", "if"] {
+    for name in ["data", "else", "for", "if"] {
         assert_eq!(
             problems(&format!("@{name} x")),
             [format!("1:1: `@{name}` arrives in Phase 2")]
         );
     }
+}
+
+#[test]
+fn uses() {
+    let form =
+        "expected `@use \"path\" as Name` | for example `@use \"components/card.foil\" as Card`";
+    for source in [
+        "@use",
+        "@use x as X",
+        "@use \"x.foil\"",
+        "@use \"x.foil\"  as X",
+    ] {
+        assert_eq!(problems(source), [format!("1:1: {form}")], "{source}");
+    }
+    let path = "write it from the site directory with `/`, using letters, digits, `-`, `_` and `.`, and end it with `.foil`";
+    for bad in [
+        "",
+        "x",
+        "/x.foil",
+        "../x.foil",
+        "a/../x.foil",
+        "./x.foil",
+        "a//x.foil",
+        "a\\x.foil",
+        "C:/x.foil",
+        "a b.foil",
+        ".foil",
+        "a/.x.foil",
+        "{x}.foil",
+    ] {
+        assert_eq!(
+            problems(&format!("@use \"{bad}\" as X")),
+            [format!("1:7: invalid component path | {path}")],
+            "{bad}"
+        );
+    }
+    for bad in ["card", "", "Card-x", "Card x", "É"] {
+        assert_eq!(
+            problems(&format!("@use \"x.foil\" as {bad}!")),
+            [
+                "1:18: invalid component name | start with a capital letter, then use letters and digits"
+            ],
+            "{bad}"
+        );
+    }
+    check(&[
+        (
+            "@use \"x.foil\" as X\n  p",
+            "2:1: `@use` cannot have an indented block",
+        ),
+        (
+            "main\n  @use \"x.foil\" as X",
+            "2:3: `@use` is allowed only at the top level",
+        ),
+    ]);
+}
+
+#[test]
+fn props() {
+    let entry = "expected `name: type` | names start with a lowercase letter, then use lowercase letters, digits and `_`";
+    for bad in [
+        "title",
+        "Title: string",
+        "a-b: string",
+        "1a: string",
+        ": string",
+    ] {
+        assert_eq!(
+            problems(&format!("@props\n  {bad}")),
+            [format!("2:3: {entry}")]
+        );
+    }
+    let types = "the types are `string`, `url`, `number` and `bool`";
+    let fail = |entry: &str, expected: &str| {
+        assert_eq!(problems(&format!("@props\n  {entry}")), [expected]);
+    };
+    fail("a: text", &format!("2:6: unknown type `text` | {types}"));
+    fail("a:", &format!("2:5: unknown type `` | {types}"));
+    fail("a: string x", "2:13: expected `=` and a default, found `x`");
+    fail("a: string =", "2:13: expected a default after `=`");
+    fail(
+        "a: string = b c",
+        "2:16: nothing can follow the default | quote a default that has spaces",
+    );
+    check(&[
+        (
+            "@props\n  a: string\n    p",
+            "3:1: a `@props` entry cannot have an indented block",
+        ),
+        ("@props\n@props", "2:1: a file can have only one `@props`"),
+    ]);
+}
+
+#[test]
+fn slots() {
+    check(&[
+        (
+            "@slot\nmain\n  @slot",
+            "3:3: a file can have only one `@slot`",
+        ),
+        ("@slot \"x\"", "1:6: nothing can follow `@slot` on its line"),
+    ]);
 }
 
 #[test]
@@ -443,7 +582,7 @@ fn limits() {
 fn several_errors_are_reported_together() {
     let source = "\
 mian
-  p \"{x}\"
+  p \"}\"
   p !
     unknwon
   h1 \"ok\"

@@ -1,9 +1,10 @@
-//! Compiles one generated 10 KB page, in memory.
+//! Compiles one generated 10 KB page, in memory: once as plain elements, and
+//! once with a component for each section.
 
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use hotfoil_compiler::compile;
+use hotfoil_compiler::{Library, Page, compile};
 
 const HEAD: &str = "\
 @page
@@ -57,12 +58,58 @@ section#part-{n}.grid
     source
 }
 
+const SECTION: &str = "\
+@props
+  number: number
+
+@style
+  .lead
+    color: $brand
+
+section.grid
+  h2 \"Part {number}: fish & chips\"
+  p.lead \"Some *emphasis*, some **strong text** and `inline code` in a sentence.\"
+  @slot
+  ul.links
+    li
+      a href=\"/part/{number}\" title=\"Go to part {number}\" \"Next\"
+";
+
+/// A page of at least 10,240 bytes that calls `SECTION` over and over.
+fn page_of_components() -> String {
+    let mut source = format!("@use \"section.foil\" as Section\n{HEAD}");
+    let mut n = 0;
+    while source.len() < 10 * 1024 {
+        n += 1;
+        source += &format!(
+            "Section number={n}\n  p \"A paragraph with [a link](/docs?part={n}&from=bench) and enough plain text to look like prose.\"\n"
+        );
+    }
+    source
+}
+
+fn compile_components(page: &str) -> Option<Page> {
+    let mut library = Library::default();
+    library.add_page("index.foil", page);
+    library.add_component("section.foil", SECTION);
+    let site = library.finish().ok()?;
+    let (_, page) = site.pages().next()?;
+    page.ok()
+}
+
 fn bench(c: &mut Criterion) {
     let source = page();
     assert!(compile(&source).is_ok());
     let mut group = c.benchmark_group("compile");
     group.throughput(Throughput::Bytes(source.len() as u64));
     group.bench_function("page_10kb", |b| b.iter(|| compile(black_box(&source))));
+
+    let source = page_of_components();
+    assert!(compile_components(&source).is_some());
+    group.throughput(Throughput::Bytes(source.len() as u64));
+    group.bench_function("components_10kb", |b| {
+        b.iter(|| compile_components(black_box(&source)));
+    });
     group.finish();
 }
 

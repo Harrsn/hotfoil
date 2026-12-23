@@ -1,0 +1,20 @@
+@props
+  title: string
+  href: url
+  tone: string = plain
+  featured: bool = false
+
+@style
+  .card, .card:not(.wide) > h2
+    border: 1px solid $brand
+    a:hover
+      color: $brand
+  @media (max-width: 30rem)
+    .card
+      padding: 0
+
+article.card.grid data-tone="is {tone}" hidden={featured}
+  h2
+    a href={href} "{title}"
+  @slot
+    p "Nothing about [{title}]({href}) yet."

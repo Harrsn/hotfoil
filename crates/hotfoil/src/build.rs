@@ -20,7 +20,7 @@ pub(crate) fn run(dir: &Path, out: &Path) -> Result<(), String> {
         .map_err(|error| format!("error: cannot use {} as output: {error}", out.display()))?;
     check(&source, &target).map_err(|why| format!("error: {} {why}", out.display()))?;
 
-    let project = Project::load(&source)?;
+    let project = Project::load(&source, &mut Vec::new())?;
     write(&project, &target)
         .map_err(|error| format!("error: cannot write {}: {error}", out.display()))?;
     say(&format!(

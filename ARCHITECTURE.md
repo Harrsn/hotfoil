@@ -31,13 +31,13 @@ Later crates are created when their phase starts. Dependencies point one way: `h
 ## Compiler
 
 1. **Parse.** A hand-written, single-pass lexer and recursive-descent parser. AST nodes live in one `Vec`, refer to each other by `u32` index and borrow their text from the source. Nothing is copied until output.
-2. **Resolve** (Phase 2). Load components and data, check props, build the dependency graph.
-3. **Lower.** Validate elements and attributes (the parser has already caught unknown tags and duplicate attributes), substitute theme tokens, scope component CSS. Subtrees with no dynamic parts fold into a single string, so a loop body is mostly `memcpy`.
+2. **Resolve and check.** The caller reads files and adds them to a `Library`, which says what is still missing. Then each file is checked once, however many pages use it: elements, attributes, props, component calls and theme tokens. Its CSS is finished here too. Data and the dependency graph come later in Phase 2.
+3. **Lower.** Fill in components, with their props and slots. Subtrees with no dynamic parts fold into a single string, so a loop body is mostly `memcpy`.
 4. **Emit.** Append to one preallocated buffer. Escaping happens here and only here, by context: text, attribute, URL or CSS.
 
-Phase 1 collapses steps 2 to 4 into one walk. That is intended; do not add an intermediate representation until components need one.
+Lowering and emitting are one walk over checked files, which fills in components as it goes. There is no intermediate representation until something needs one.
 
-**Scoping.** A page's own CSS is already isolated because the page is its own document. Component classes get a short content-hash suffix at compile time, which costs nothing in the browser.
+**Scoping.** A page's own CSS is already isolated because the page is its own document. Component classes get a short suffix at compile time, a hash of the component's path, which costs nothing in the browser. See [ADR 0004](docs/adr/0004-components.md).
 
 **Parallelism and incrementality** (Phase 2). Pages compile independently across cores. A cache key is the hash of a page's inputs, its transitive dependencies and the compiler version. A change recompiles only the pages that reach it in the dependency graph.
 

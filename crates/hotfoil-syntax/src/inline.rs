@@ -42,14 +42,20 @@ impl<'s> Parser<'s> {
                     }
                     continue;
                 }
-                b'"' | b'*' | b'`' | b'[' | b']' | b'{' | b'}' => {}
+                b'{' => {
+                    if !self.interpolation() {
+                        return false;
+                    }
+                    continue;
+                }
+                b'"' | b'*' | b'`' | b'[' | b']' | b'}' => {}
                 _ => {
                     self.pos += 1;
                     continue;
                 }
             }
             if run < self.pos {
-                let text = Str::quoted(self.slice(run, self.pos));
+                let text = Str::quoted(self.slice(run, self.pos), run);
                 self.push(NodeKind::Text(text), run, self.pos);
             }
             let ok = match b {
@@ -121,7 +127,12 @@ impl<'s> Parser<'s> {
                         return false;
                     }
                 }
-                Some(b'{' | b'}') => {
+                Some(b'{') => {
+                    if !self.interpolation() {
+                        return false;
+                    }
+                }
+                Some(b'}') => {
                     self.unescaped_brace();
                     return false;
                 }
@@ -134,7 +145,7 @@ impl<'s> Parser<'s> {
             self.report(open, self.pos, "empty inline code");
             return false;
         }
-        self.push(NodeKind::Code(Str::quoted(text)), open, self.pos);
+        self.push(NodeKind::Code(Str::quoted(text, open + 1)), open, self.pos);
         true
     }
 
@@ -144,7 +155,8 @@ impl<'s> Parser<'s> {
                 .help("for a literal bracket, write `\\[`");
             return false;
         }
-        let kind = NodeKind::Link { url: "" };
+        let url = Str::literal("", self.pos);
+        let kind = NodeKind::Link { url };
         self.open(FrameKind::Link, kind, self.pos, self.pos + 1);
         self.pos += 1;
         true
@@ -170,8 +182,16 @@ impl<'s> Parser<'s> {
         }
         let open = self.pos;
         self.pos += 1;
-        let url =
+        loop {
             self.take_while(|b| !matches!(b, b')' | b'"' | b' ' | b'\t' | b'\\' | b'{' | b'}'));
+            if self.peek() != Some(b'{') {
+                break;
+            }
+            if !self.interpolation() {
+                return false;
+            }
+        }
+        let url = self.slice(open + 1, self.pos);
         match self.peek() {
             Some(b')') if url.is_empty() => {
                 self.report(open, self.pos + 1, "empty link URL");
@@ -181,17 +201,13 @@ impl<'s> Parser<'s> {
                 if let Some(id) = self.frames.last().and_then(|f| f.node)
                     && let Some(node) = self.node_mut(id)
                 {
+                    let url = Str::quoted(url, open + 1);
                     node.kind = NodeKind::Link { url };
                 }
                 self.close(1)
             }
             None | Some(b'"') => {
                 self.unclosed(open, "(");
-                false
-            }
-            Some(b'{') => {
-                self.phase_2(self.pos, self.pos + 1, "interpolation arrives")
-                    .help("for a literal brace, write `%7B`");
                 false
             }
             Some(_) => {

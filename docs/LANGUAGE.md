@@ -1,6 +1,6 @@
 # The HotFoil language
 
-This is the normative reference for the **Phase 1** grammar. Anything not described here is an error, so later phases can add syntax without breaking existing sites. Features planned for Phase 2 are listed at the end.
+This is the normative reference for what works today. Anything not described here is an error, so later versions can add syntax without breaking existing sites. What is still to come in Phase 2 is listed at the end.
 
 ## Files and lines
 
@@ -22,14 +22,14 @@ tag.class#id attr=value flag "text"
 |---|---|
 | Tag | Any standard HTML element except `svg` and `math`, or a custom element containing `-`. Leave it out and `.card` or `#main` means `div`. |
 | `.class`, `#id` | Follow the tag with no spaces. Several classes are allowed, one id. |
-| Attributes | `name=bare`, `name="quoted"` or a bare `name` for a flag. Flags are lowercase, so that forgotten quotes in `p Hello world` are an error. A bare value ends at whitespace and cannot contain `"`, `{` or `}`. |
+| Attributes | `name=bare`, `name="quoted"` or a bare `name` for a flag. Flags are lowercase, so that forgotten quotes in `p Hello world` are an error. A bare value ends at whitespace and cannot contain `"`, `{` or `}`, but it can be a single `{name}`. |
 | Text | A quoted string at the end of the line. |
 
 Tags, names and attribute names are ASCII. Attribute names ignore case when checked for duplicates, as in HTML.
 
 An element can have text and children; the text comes first. A line holding only a quoted string is a text node.
 
-These are errors: an unknown tag, a void element (`img`, `br`, `input` and so on) with content, a duplicate attribute, `class=` alongside `.class`, and `id=` alongside `#id`. `html`, `head`, `body`, `title`, `meta` and `base` are errors because the compiler writes them. `script` and `style` are errors too: use `@style`, and see Phase 2 for scripts.
+These are errors: an unknown tag, a void element (`img`, `br`, `input` and so on) with content, a duplicate attribute, `class=` alongside `.class`, and `id=` alongside `#id`. `html`, `head`, `body`, `title`, `meta` and `base` are errors because the compiler writes them. `script` and `style` are errors too: use `@style`, and scripts are not supported yet.
 
 ### Whitespace
 
@@ -56,15 +56,15 @@ Text strings support four inline forms. Attribute strings do not.
 
 Emphasis, strong and link labels can contain the other forms, but no form can contain itself at any depth. An unclosed or empty form is an error, and so is a `]` with no `[`.
 
-A link URL ends at the first `)`. It cannot contain whitespace, quotes, backslashes or braces: percent-encode them, and any `)`.
+A link URL ends at the first `)`. It cannot contain whitespace, quotes or backslashes: percent-encode them, and any `)` or literal brace. It can contain values.
 
-A backslash escapes these characters in text: `\ " * [ ] { }` and the backtick. In attribute strings it escapes `\ " { }`. Any other escape is an error. Unescaped braces are an error because Phase 2 uses them for interpolation. Inside inline code only `\"`, `\\`, `` \` ``, `\{` and `\}` are recognized, and any other backslash is an error.
+A backslash escapes these characters in text: `\ " * [ ] { }` and the backtick. In attribute strings it escapes `\ " { }`. Any other escape is an error. Unescaped braces hold [values](#values), and are an error around anything else. Inside inline code only `\"`, `\\`, `` \` ``, `\{` and `\}` are recognized, and any other backslash is an error.
 
 ## Directives
 
-Directives appear only at the top level, in any order.
+Directives appear only at the top level, in any order. `@slot` is the exception: it can be anywhere among the elements.
 
-### `@page` (required, once)
+### `@page` (required in pages, once)
 
 One `key: value` per line. The value is the rest of the line, trimmed and taken literally. An empty value or a repeated key is an error.
 
@@ -102,11 +102,92 @@ Browsers resolve `var()` only in values, so elsewhere `$name` is not replaced:
 - an unclosed CSS string, comment or bracket, or a closing bracket with no opening one
 - a backslash at the end of the line
 
+## Components
+
+A `.foil` file directly in the site directory is a page. A component is any other `.foil` file, and pages and components include it with `@use`.
+
+```foil
+@use "components/card.foil" as Card
+
+main
+  Card title="Kiosk" href=/coffee/kiosk featured
+    p "Cocoa, orange peel."
+```
+
+```foil
+@props
+  title: string
+  href: url
+  featured: bool = false
+
+@style
+  .card
+    padding: 1rem
+
+article.card data-featured={featured}
+  h2
+    a href={href} "{title}"
+  @slot
+    p "Nothing here yet."
+```
+
+A component can have `@use`, `@props`, `@style` and `@slot`. `@page` and `@theme` belong to pages, and `@props` and `@slot` to components.
+
+### `@use`
+
+`@use "path" as Name`, once per component. The path starts from the site directory, whichever file it is in. Its parts are separated by `/`, use only letters, digits, `-`, `_` and `.`, do not start with `.`, and the last ends with `.foil`. `Name` is a capital letter followed by letters and digits.
+
+A component that ends up inside itself is an error, and so is using a page.
+
+### `@props` (at most once)
+
+One `name: type` or `name: type = default` per line. Names match `[a-z][a-z0-9_]*`. A component can have at most 100 props.
+
+| Type | Takes |
+|---|---|
+| `string` | Any text |
+| `url` | A URL. `javascript:` is an error |
+| `number` | Digits, with an optional `-` before and fraction after. Written out as given |
+| `bool` | `name` alone or `name=true`, and `name=false` |
+
+A default is written like an attribute value, and cannot contain values.
+
+### Calls
+
+`Name prop=value flag "text"`, with children like an element. Props are written like attributes, but there is no `.class` or `#id`. A prop without a default has to be given. A prop that the component does not have is an error, and so is a value of the wrong type.
+
+The text and children go where the component has `@slot`. Names in them mean what they mean in the file that they are written in. It is an error to give content to a component without a `@slot`.
+
+### `@slot` (at most once)
+
+Marks where content goes. An indented block below it is used when a call has none.
+
+### Values
+
+`{name}` stands for a prop, in text, inline code, link URLs and attribute values. There are no spaces inside the braces. Values are escaped like any other text and never read as markup.
+
+- A `bool` has no text. It can only be a whole attribute, as in `hidden={featured}`, which is written as a flag or left out.
+- A whole URL, as in `href={link}`, has to be a `url`. Any value can be part of one, as in `href="/coffee/{slug}"`.
+- To pass a prop on, its type has to match, except that a `string` also takes a `url` or `number`.
+
+### Component styles
+
+Every class that a component's `@style` names belongs to that component. The compiler adds a short suffix to it, there and in the `.class` shorthand of the component's elements, so `.card` in two components is two different classes.
+
+- Outside any other rule, each selector needs a class that is not in brackets, so that it cannot reach the rest of the page. `.card a` is fine and `a` is an error.
+- Classes that the component uses but does not style are left alone, for the page to style. So is anything in a written-out `class=`.
+- `$name` refers to the `@theme` of the page, so every page that uses the component has to define it.
+- The names of `@keyframes` are shared by the whole page.
+
+### Limits
+
+Once components are filled in, elements, calls and slots nest at most 256 deep, and a page is at most 64 MiB.
+
 ## Output
 
 Phase 1 output is fully determined, and the golden files in `crates/hotfoil-compiler/tests/fixtures` pin it.
 
-- The document is `<!doctype html><html lang="…"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>…</title>`, then the description `<meta>` if set, then one `<style>` if there is any CSS, then `</head><body>…</body></html>`. No trailing newline.
+- The document is `<!doctype html><html lang="…"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>…</title>`, then the description `<meta>` if set, then one `<style>` if there is any CSS (`@theme`, then the styles of each component that is used, those it uses first, then the page's own), then `</head><body>…</body></html>`. No trailing newline.
 - Attributes are written `id`, then `class`, then the rest in source order, whether `id` and `class` come from shorthand or are written out. Values are always double-quoted. Flags are written bare. Void elements have no trailing slash.
 - Text escapes `&` and `<`. Attribute values escape `&`, `<` and `"`.
 - CSS is written as `selector{prop:value;prop:value}`. A semicolon separates a declaration from whatever follows it in the same block, and there is none before `}`. Selectors and values are otherwise unchanged.
@@ -114,15 +195,19 @@ Phase 1 output is fully determined, and the golden files in `crates/hotfoil-comp
 
 ## Grammar
 
+The insides of `@use` and `@props` are described above.
+
 ```ebnf
 file       = { line } ;
-line       = INDENT ( comment | directive | element | text ) NEWLINE ;
+line       = INDENT ( comment | directive | element | call | text ) NEWLINE ;
 comment    = "//" { any } ;
-directive  = "@" ( "page" | "theme" | "style" ) ;       (* body is its indented block *)
+directive  = "@" ( "page" | "theme" | "style" | "use" | "props" | "slot" ) ;       (* body is its indented block *)
 element    = head { SP attr } [ SP text ] ;
 head       = tag { shorthand } | shorthand { shorthand } ;
 shorthand  = "." name | "#" name ;
-attr       = attr-name [ "=" ( bare | string ) ] ;
+call       = upper { letter | digit } { SP attr } [ SP text ] ;
+attr       = attr-name [ "=" ( bare | value | string ) ] ;
+value      = "{" lower { lower | digit | "_" } "}" ;
 text       = string ;
 tag        = lower { lower | digit | "-" } ;
 name       = ( letter | "_" | "-" ) { letter | digit | "_" | "-" } ;
@@ -131,4 +216,4 @@ attr-name  = ( letter | "_" ) { letter | digit | "_" | "-" | ":" } ;
 
 ## Phase 2 preview
 
-`@props`, `@use`, `@slot`, `@data`, `@for`, `@if`, `{interpolation}`, capitalized component calls, `"""` block strings and Markdown content. See [`examples/target-v1`](../examples/target-v1).
+`@data`, `@for`, `@if`, `@else`, data fields such as `{coffee.name}`, `"""` block strings and Markdown content. See [`examples/target-v1`](../examples/target-v1).
