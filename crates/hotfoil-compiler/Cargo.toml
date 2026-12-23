@@ -11,5 +11,12 @@ authors.workspace = true
 [dependencies]
 hotfoil-syntax.workspace = true
 
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "compile"
+harness = false
+
 [lints]
 workspace = true

@@ -2,7 +2,7 @@
 
 Write a page in a few indented lines. Compile it to plain HTML and CSS. Serve it and deploy it from the same binary.
 
-> **Status: pre-alpha.** The language spec, architecture and golden files are in place. The compiler is not written yet. Follow [ROADMAP.md](ROADMAP.md).
+> **Status: pre-alpha.** The parser and the compiler work as Rust libraries. The dev server and the `hotfoil` commands are not written yet. Follow [ROADMAP.md](ROADMAP.md).
 
 ```foil
 @page

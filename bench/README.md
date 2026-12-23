@@ -1,6 +1,6 @@
 # Benchmarks
 
-Phase 1 adds in-process compiler benchmarks. Phase 2 adds the comparison with Hugo and Zola.
+`cargo bench -p hotfoil-compiler` compiles one generated 10 KB page in memory. The page is built in `crates/hotfoil-compiler/benches/compile.rs`. Phase 2 adds the comparison with Hugo and Zola.
 
 Published comparisons of static site generators contradict each other, and content, versions and caching often differ between them. Ours follow these rules:
 

@@ -141,6 +141,14 @@ fn attributes() {
         ),
         ("p {x}", "1:3: interpolation arrives in Phase 2"),
         (
+            "p Hello world",
+            "1:3: flags are lowercase, found `Hello` | put text in double quotes; for a flag, write `hello`",
+        ),
+        (
+            "input readOnly",
+            "1:7: flags are lowercase, found `readOnly` | put text in double quotes; for a flag, write `readonly`",
+        ),
+        (
             "p a, b",
             "1:4: expected a space before the next attribute or text, found `,`",
         ),
