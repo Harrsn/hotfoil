@@ -135,9 +135,10 @@ fn output_paths_that_would_delete_something_are_refused() {
         ("site/public/new/dist", "is inside public/"),
         ("photos", "has files that hotfoil did not write"),
         ("file", "exists and is not a directory"),
-        ("missing/../dist", "cannot use"),
     ] {
-        let message = fails(&build(&dir, &["site", "--out", out]));
+        let output = build(&dir, &["site", "--out", out]);
+        assert!(!output.status.success(), "{out} was accepted");
+        let message = fails(&output);
         assert!(message.contains(why), "{out}: {message}");
     }
     assert_eq!(names(&dir), ["file", "photos", "site"]);
@@ -147,6 +148,17 @@ fn output_paths_that_would_delete_something_are_refused() {
     succeeds(&build(&dir, &["site", "--out", "empty"]));
     succeeds(&build(&dir, &["site", "--out", "new/nested/dist"]));
     succeeds(&build(&dir, &["site", "--out", "site/dist"]));
+}
+
+/// Windows resolves `..` in the path itself, so there this is just `dist`.
+#[cfg(unix)]
+#[test]
+fn output_below_a_missing_directory_cannot_go_back_up() {
+    let dir = directory("missing_parent");
+    fs::write(dir.join("index.foil"), page("x")).unwrap();
+    let message = fails(&build(&dir, &["--out", "missing/../dist"]));
+    assert!(message.contains("cannot use missing/../dist as output"));
+    assert_eq!(names(&dir), ["index.foil"]);
 }
 
 #[test]
