@@ -19,7 +19,7 @@ flowchart LR
 
 | Crate | Owns | Must not | Phase |
 |---|---|---|---|
-| `hotfoil-syntax` | Lexer, parser, AST, spans, diagnostics | Do I/O or know about HTML | 1 |
+| `hotfoil-syntax` | Lexer, parser, AST, spans, diagnostics | Do I/O, or know more of HTML than its element names | 1 |
 | `hotfoil-compiler` | Resolution, lowering, optimization, HTML and CSS output | Do I/O | 1 |
 | `hotfoil-server` | Route table, HTTP, dev reload, later TLS | Parse `.foil` | 1 |
 | `hotfoil` | CLI, file watching, wiring | Hold logic worth testing alone | 1 |
@@ -32,7 +32,7 @@ Later crates are created when their phase starts. Dependencies point one way: `h
 
 1. **Parse.** A hand-written, single-pass lexer and recursive-descent parser. AST nodes live in one `Vec`, refer to each other by `u32` index and borrow their text from the source. Nothing is copied until output.
 2. **Resolve** (Phase 2). Load components and data, check props, build the dependency graph.
-3. **Lower.** Validate elements and attributes, substitute theme tokens, scope component CSS. Subtrees with no dynamic parts fold into a single string, so a loop body is mostly `memcpy`.
+3. **Lower.** Validate elements and attributes (the parser has already caught unknown tags and duplicate attributes), substitute theme tokens, scope component CSS. Subtrees with no dynamic parts fold into a single string, so a loop body is mostly `memcpy`.
 4. **Emit.** Append to one preallocated buffer. Escaping happens here and only here, by context: text, attribute, URL or CSS.
 
 Phase 1 collapses steps 2 to 4 into one walk. That is intended; do not add an intermediate representation until components need one.

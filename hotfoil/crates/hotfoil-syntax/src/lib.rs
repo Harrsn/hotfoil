@@ -1,10 +1,17 @@
 //! Lexer, parser, AST and diagnostics for `.foil` source.
 //!
-//! This crate does no I/O and knows nothing about HTML. The grammar lives in
-//! `docs/LANGUAGE.md`; the parser lands in Phase 1.
+//! This crate does no I/O. The grammar lives in `docs/LANGUAGE.md`. Of HTML it
+//! knows only the element names, so that it can catch misspelled tags.
 
+mod ast;
+mod css;
 mod diagnostic;
+mod inline;
+mod parser;
 mod span;
+mod tags;
 
+pub use ast::{Ast, Attr, Children, Element, Node, NodeKind, Page, Parts, Str, ThemeToken};
 pub use diagnostic::Diagnostic;
+pub use parser::{MAX_DEPTH, MAX_SOURCE_BYTES, ParseResult, parse};
 pub use span::{LineCol, Span};
