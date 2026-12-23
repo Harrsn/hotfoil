@@ -101,7 +101,7 @@ These are targets, not measurements. Phase 1 adds benchmarks for the first two r
 
 ## Security rules
 
-- The dev server binds to `127.0.0.1` and rejects unexpected `Host` headers, which blocks DNS rebinding.
+- The dev server binds to `127.0.0.1` and rejects unexpected `Host` headers, which blocks DNS rebinding. Static files come from an allowlist made by walking `public/`; symlinks that lead out of it are left out.
 - All text and attribute output is escaped. There is no raw HTML in Phase 1.
 - `unsafe` is denied across the workspace. Lifting that needs an ADR and a benchmark.
 - Parsers get fuzz targets before 1.0.

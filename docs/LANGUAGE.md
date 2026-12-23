@@ -89,6 +89,12 @@ Telling the two apart by indentation is what keeps `a:hover` and `color:red` una
 
 `$name` in a value becomes `var(--name)`. It is an error if `@theme` does not define `name`.
 
+Browsers resolve `var()` only in values, so elsewhere `$name` is not replaced:
+
+- In a CSS string or comment, `$` is ordinary text.
+- In a selector or at-rule, such as `@media (width > $bp)`, `$name` is an error. `[href$=".pdf"]` is ordinary CSS.
+- In a `@theme` value, `$` is an error outside strings. Write `var(--name)`.
+
 **CSS text rules.** Every line of `@style` and value of `@theme` must stay inside its own place in the output. These are errors:
 
 - `</`, anywhere, because it could end the `<style>` element
