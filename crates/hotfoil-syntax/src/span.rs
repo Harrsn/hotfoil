@@ -38,9 +38,15 @@ impl Span {
         }
         let before = &source[..at];
         let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+        // A leading byte order mark is skipped, so it is not a column either.
+        let line = &before[line_start..];
+        let line = match line.strip_prefix('\u{feff}') {
+            Some(rest) if line_start == 0 => rest,
+            _ => line,
+        };
         LineCol {
             line: 1 + before.bytes().filter(|b| *b == b'\n').count() as u32,
-            col: 1 + before[line_start..].chars().count() as u32,
+            col: 1 + line.chars().count() as u32,
         }
     }
 }
@@ -60,6 +66,15 @@ mod tests {
         );
         // Byte 6 is the closing quote; `é` is two bytes but one column.
         assert_eq!(Span::new(6, 7).line_col(src), LineCol { line: 1, col: 6 });
+    }
+
+    #[test]
+    fn byte_order_mark_is_not_a_column() {
+        let src = "\u{feff}p x\nq";
+        assert_eq!(Span::new(3, 4).line_col(src), LineCol { line: 1, col: 1 });
+        assert_eq!(Span::new(5, 6).line_col(src), LineCol { line: 1, col: 3 });
+        assert_eq!(Span::new(7, 8).line_col(src), LineCol { line: 2, col: 1 });
+        assert_eq!(Span::new(0, 0).line_col(src), LineCol { line: 1, col: 1 });
     }
 
     #[test]

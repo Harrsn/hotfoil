@@ -1,0 +1,883 @@
+//! The line-level parser: indentation, directives, elements and attributes.
+//! Quoted text is in `inline.rs`, style and theme lines in `css.rs`.
+
+use crate::ast::{Ast, Attr, Element, Node, NodeId, NodeKind, Page, Str, ThemeToken};
+use crate::{Diagnostic, Span, tags};
+
+/// The largest source file accepted, in bytes.
+pub const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
+
+/// How deep elements, and separately style rules, can nest.
+pub const MAX_DEPTH: usize = 256;
+
+/// A hostile 4 MiB file can hold millions of errors. Nobody reads past the
+/// first few, and finding the line of each one costs a scan of the file.
+const MAX_DIAGNOSTICS: usize = 100;
+
+const DIRECTIVES: [&str; 3] = ["page", "style", "theme"];
+const PHASE_2_DIRECTIVES: [&str; 6] = ["data", "for", "if", "props", "slot", "use"];
+const PAGE_KEYS: [&str; 3] = ["description", "lang", "title"];
+
+/// What [`parse`] found.
+#[derive(Clone, Debug)]
+pub struct ParseResult<'s> {
+    /// The tree. Incomplete if there are any diagnostics.
+    pub ast: Ast<'s>,
+    /// Every problem found, in source order. After 100 the parser adds a final
+    /// "too many errors" and stops.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Parses `.foil` source. Never panics, whatever the input.
+#[must_use]
+pub fn parse(source: &str) -> ParseResult<'_> {
+    let mut parser = Parser::new(source);
+    if source.len() > MAX_SOURCE_BYTES {
+        parser.report(0, 0, "source is larger than 4 MiB");
+    } else {
+        parser.run();
+    }
+    parser.finish()
+}
+
+/// What an open block or inline form can contain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FrameKind {
+    Root,
+    Element,
+    Page,
+    Theme,
+    Style,
+    Rule,
+    Emphasis,
+    Strong,
+    Link,
+}
+
+/// A container that is still being filled.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Frame {
+    pub(crate) kind: FrameKind,
+    /// The container's node. The root and the directives have none.
+    pub(crate) node: Option<NodeId>,
+    pub(crate) last_child: Option<NodeId>,
+}
+
+/// One source line. All fields but `width` are byte offsets.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Line {
+    start: usize,
+    /// The first byte after the indentation.
+    pub(crate) content: usize,
+    /// The end, without trailing whitespace or the line break.
+    pub(crate) end: usize,
+    /// The start of the next line.
+    next: usize,
+    /// Indentation in spaces. A tab counts as one level, which only matters
+    /// for finding where to resume after reporting it.
+    pub(crate) width: usize,
+    first_tab: Option<usize>,
+}
+
+pub(crate) struct Parser<'s> {
+    pub(crate) src: &'s str,
+    /// The next unread byte of the current line.
+    pub(crate) pos: usize,
+    /// The end of the current line.
+    pub(crate) end: usize,
+    pub(crate) ast: Ast<'s>,
+    /// Open containers. The line parser keeps one per indentation level, so a
+    /// line at depth `d` belongs to `frames[d]`.
+    pub(crate) frames: Vec<Frame>,
+    /// Set after an unreadable line: skip lines indented further than this.
+    skip_deeper_than: Option<usize>,
+    /// The last line, if it was one that cannot hold a block.
+    leaf: Option<(usize, &'static str)>,
+    /// Whether the last indented line used tabs. One report covers the run.
+    in_tab_run: bool,
+    /// The end of the style tree, so a later `@style` continues it.
+    last_style: Option<NodeId>,
+    has_theme: bool,
+    /// Page keys seen so far, valid or not.
+    page_keys: Vec<&'s str>,
+    /// Whether something in `@page` was unreadable, so a key may be missing
+    /// only because of an error already reported.
+    page_is_damaged: bool,
+    diagnostics: Vec<Diagnostic>,
+    stopped: bool,
+}
+
+impl<'s> Parser<'s> {
+    fn new(src: &'s str) -> Self {
+        Self {
+            src,
+            pos: 0,
+            end: 0,
+            ast: Ast::default(),
+            frames: vec![Frame {
+                kind: FrameKind::Root,
+                node: None,
+                last_child: None,
+            }],
+            skip_deeper_than: None,
+            leaf: None,
+            in_tab_run: false,
+            last_style: None,
+            has_theme: false,
+            page_keys: Vec::new(),
+            page_is_damaged: false,
+            diagnostics: Vec::new(),
+            stopped: false,
+        }
+    }
+
+    fn run(&mut self) {
+        let mut at = if self.src.starts_with('\u{feff}') {
+            '\u{feff}'.len_utf8()
+        } else {
+            0
+        };
+        while at < self.src.len() && !self.stopped {
+            let line = self.read_line(at);
+            self.line(line);
+            at = line.next;
+        }
+    }
+
+    fn finish(mut self) -> ParseResult<'s> {
+        // These checks are about the whole file, not the last open block.
+        self.frames.truncate(1);
+        if !self.stopped {
+            self.check_theme_duplicates();
+            if let Some(page) = self.ast.page
+                && !self.page_is_damaged
+                && !self.page_keys.contains(&"title")
+            {
+                self.report(
+                    page.span.start as usize,
+                    page.span.end as usize,
+                    "`@page` needs a `title`",
+                )
+                .help("add `title: …` indented below it");
+            }
+        }
+        // Some checks run after the lines they refer to.
+        self.diagnostics.sort_by_key(|d| d.span.start);
+        ParseResult {
+            ast: self.ast,
+            diagnostics: self.diagnostics,
+        }
+    }
+
+    fn read_line(&self, start: usize) -> Line {
+        let bytes = self.src.as_bytes();
+        let len = bytes[start..].iter().position(|b| *b == b'\n');
+        let mut end = len.map_or(bytes.len(), |n| start + n);
+        let next = end + 1;
+        if len.is_some() && end > start && bytes[end - 1] == b'\r' {
+            end -= 1;
+        }
+        while end > start && matches!(bytes[end - 1], b' ' | b'\t') {
+            end -= 1;
+        }
+        let mut content = start;
+        let mut width = 0;
+        let mut first_tab = None;
+        while content < end {
+            match bytes[content] {
+                b' ' => width += 1,
+                b'\t' => {
+                    width += 2;
+                    first_tab = first_tab.or(Some(content));
+                }
+                _ => break,
+            }
+            content += 1;
+        }
+        Line {
+            start,
+            content,
+            end,
+            next,
+            width,
+            first_tab,
+        }
+    }
+
+    fn is_blank(&self, line: &Line) -> bool {
+        line.content == line.end
+    }
+
+    fn is_comment(&self, line: &Line) -> bool {
+        self.src.as_bytes()[line.content..line.end].starts_with(b"//")
+    }
+
+    /// Whether the next line that is not blank or a comment is indented
+    /// further than `line`.
+    pub(crate) fn has_block(&self, line: &Line) -> bool {
+        let mut at = line.next;
+        while at < self.src.len() {
+            let next = self.read_line(at);
+            if !self.is_blank(&next) && !self.is_comment(&next) {
+                return next.width > line.width;
+            }
+            at = next.next;
+        }
+        false
+    }
+
+    /// Handles one line: checks its indentation, finds the container it belongs
+    /// to and parses it. If the line is unreadable, its block is skipped too.
+    fn line(&mut self, line: Line) {
+        if self.is_blank(&line) || (self.is_comment(&line) && line.first_tab.is_none()) {
+            return;
+        }
+        if self.skip_deeper_than.is_some_and(|w| line.width > w) {
+            return;
+        }
+        self.skip_deeper_than = None;
+        if !self.indentation(&line) || !self.statement(&line) {
+            self.skip_deeper_than = Some(line.width);
+        }
+    }
+
+    /// Checks the indentation and closes the containers that `line` ends.
+    fn indentation(&mut self, line: &Line) -> bool {
+        if let Some(tab) = line.first_tab {
+            if !self.in_tab_run {
+                self.report(tab, tab + 1, "tabs cannot be used for indentation")
+                    .help("use two spaces per level");
+            }
+            self.in_tab_run = true;
+            return false;
+        }
+        self.in_tab_run = false;
+
+        if line.width % 2 == 1 {
+            self.report(
+                line.start,
+                line.content,
+                format!(
+                    "indentation must be a multiple of two spaces, found {}",
+                    line.width
+                ),
+            );
+            return false;
+        }
+        let depth = line.width / 2;
+        if depth >= self.frames.len() {
+            match self.leaf {
+                Some((leaf_depth, what)) if leaf_depth + 1 == depth => {
+                    self.report(
+                        line.start,
+                        line.content,
+                        format!("{what} cannot have an indented block"),
+                    );
+                }
+                _ => {
+                    let expected = 2 * (self.frames.len() - 1);
+                    self.report(
+                        line.start,
+                        line.content,
+                        format!(
+                            "indented too far: expected at most {expected} spaces, found {}",
+                            line.width
+                        ),
+                    )
+                    .help("indent children by exactly two more spaces than their parent");
+                }
+            }
+            return false;
+        }
+        self.frames.truncate(depth + 1);
+        self.leaf = None;
+        true
+    }
+
+    /// Parses the content of a line whose indentation is valid.
+    fn statement(&mut self, line: &Line) -> bool {
+        self.pos = line.content;
+        self.end = line.end;
+        match self.frames.last().map(|f| f.kind) {
+            Some(FrameKind::Page) => self.page_entry(line),
+            Some(FrameKind::Theme) => self.theme_entry(line),
+            Some(FrameKind::Style | FrameKind::Rule) => self.style_line(line),
+            _ => self.markup(line),
+        }
+    }
+
+    fn markup(&mut self, line: &Line) -> bool {
+        match self.peek() {
+            Some(b'"') => {
+                self.set_leaf(line, "text");
+                self.string();
+                true
+            }
+            Some(b'@') => self.directive(line),
+            Some(b'{') => {
+                self.phase_2(self.pos, self.pos + 1, "interpolation arrives");
+                false
+            }
+            Some(b'A'..=b'Z') => {
+                let start = self.pos;
+                let name = self.take_while(is_name_byte);
+                let lower = name.to_ascii_lowercase();
+                let report = self.phase_2(start, self.pos, "components arrive");
+                if tags::is_known(&lower) {
+                    report.help(format!("for the HTML element, write `{lower}`"));
+                }
+                false
+            }
+            Some(b'a'..=b'z' | b'.' | b'#') => self.element(line),
+            _ => {
+                self.report_char("expected an element, a directive or quoted text")
+                    .help("put text in double quotes");
+                false
+            }
+        }
+    }
+
+    fn directive(&mut self, line: &Line) -> bool {
+        let start = self.pos;
+        self.pos += 1;
+        let name = self.take_while(is_name_byte);
+        let end = self.pos;
+        if PHASE_2_DIRECTIVES.contains(&name) {
+            self.phase_2(start, end, format!("`@{name}` arrives"));
+            return false;
+        }
+        if !DIRECTIVES.contains(&name) {
+            let report = self.report(start, end, format!("unknown directive `@{name}`"));
+            match tags::closest(name, &DIRECTIVES) {
+                Some(close) => report.help(format!("did you mean `@{close}`?")),
+                None => report.help("the directives are `@page`, `@theme` and `@style`"),
+            }
+            return false;
+        }
+        if line.width > 0 {
+            self.report(start, end, "directives are allowed only at the top level");
+            return false;
+        }
+        if self.pos < self.end {
+            self.report(
+                self.pos,
+                self.end,
+                format!("nothing can follow `@{name}` on its line"),
+            );
+            return false;
+        }
+        let kind = match name {
+            "page" => {
+                if self.ast.page.is_some() {
+                    self.report(start, end, "a file can have only one `@page`");
+                    return false;
+                }
+                self.ast.page = Some(Page {
+                    span: span(start, end),
+                    title: None,
+                    description: None,
+                    lang: None,
+                });
+                FrameKind::Page
+            }
+            "theme" => {
+                if self.has_theme {
+                    self.report(start, end, "a file can have only one `@theme`");
+                    return false;
+                }
+                self.has_theme = true;
+                FrameKind::Theme
+            }
+            _ => FrameKind::Style,
+        };
+        self.frames.push(Frame {
+            kind,
+            node: None,
+            last_child: if kind == FrameKind::Style {
+                self.last_style
+            } else {
+                None
+            },
+        });
+        true
+    }
+
+    fn page_entry(&mut self, line: &Line) -> bool {
+        self.set_leaf(line, "a `@page` entry");
+        let Some((key, value)) = self.key_value() else {
+            return false;
+        };
+        let (start, end) = (line.content, line.content + key.len());
+        if !PAGE_KEYS.contains(&key) {
+            let report = self.report(start, end, format!("unknown `@page` key `{key}`"));
+            match tags::closest(key, &PAGE_KEYS) {
+                Some(close) => report.help(format!("did you mean `{close}`?")),
+                None => report.help("the keys are `title`, `description` and `lang`"),
+            }
+            return true;
+        }
+        if self.page_keys.contains(&key) {
+            self.report(start, end, format!("`{key}` is already set"));
+            return true;
+        }
+        self.page_keys.push(key);
+        if value.is_empty() {
+            self.report(start, end, format!("`{key}` needs a value"));
+            return true;
+        }
+        if let Some(page) = &mut self.ast.page {
+            match key {
+                "title" => page.title = Some(value),
+                "description" => page.description = Some(value),
+                _ => page.lang = Some(value),
+            }
+        }
+        true
+    }
+
+    fn theme_entry(&mut self, line: &Line) -> bool {
+        self.set_leaf(line, "a `@theme` entry");
+        let Some((name, value)) = self.key_value() else {
+            return false;
+        };
+        let (start, end) = (line.content, line.content + name.len());
+        let valid = name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name
+                .bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'));
+        if !valid {
+            self.report(start, end, format!("invalid theme name `{name}`"))
+                .help("start with a lowercase letter, then use lowercase letters, digits and `-`");
+        } else if value.is_empty() {
+            self.report(start, end, format!("`{name}` needs a value"));
+        } else if self.check_css(self.end - value.len()) {
+            self.ast.theme.push(ThemeToken {
+                span: span(start, end),
+                name,
+                value,
+            });
+        }
+        true
+    }
+
+    /// Splits the current line at its first `:`.
+    pub(crate) fn key_value(&mut self) -> Option<(&'s str, &'s str)> {
+        let line = self.slice(self.pos, self.end);
+        let Some((key, value)) = line.split_once(':') else {
+            self.report(self.pos, self.end, "expected `name: value`");
+            return None;
+        };
+        Some((key, value.trim_start_matches([' ', '\t'])))
+    }
+
+    fn element(&mut self, line: &Line) -> bool {
+        let start = self.pos;
+        let tag = self.take_while(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'));
+        let tag_end = self.pos;
+        let mut has_id = false;
+        while let Some(sigil @ (b'.' | b'#')) = self.peek() {
+            let at = self.pos;
+            self.pos += 1;
+            let starts_name = self
+                .peek()
+                .is_some_and(|b| is_name_byte(b) && !b.is_ascii_digit());
+            if !starts_name {
+                self.report(
+                    at,
+                    at + 1,
+                    format!("expected a name after `{}`", char::from(sigil)),
+                )
+                .help("names start with a letter, `_` or `-`");
+                return false;
+            }
+            self.take_while(is_name_byte);
+            if sigil == b'#' {
+                if has_id {
+                    self.report(at, self.pos, "an element can have only one id");
+                }
+                has_id = true;
+            }
+        }
+        let head_end = self.pos;
+        if self.pos < self.end && self.peek() != Some(b' ') {
+            self.report_char("expected a space after the element name");
+            return false;
+        }
+        if tag_end > start && !tags::is_known(tag) {
+            let report = self.report(start, tag_end, format!("unknown tag `{tag}`"));
+            if let Some(close) = tags::closest_tag(tag) {
+                report.help(format!("did you mean `{close}`?"));
+            }
+        }
+        if line.width / 2 >= MAX_DEPTH {
+            self.report(
+                start,
+                head_end,
+                format!("elements can nest at most {MAX_DEPTH} deep"),
+            );
+            return false;
+        }
+
+        let first_attr = self.ast.attrs.len();
+        let Some(has_text) = self.attributes() else {
+            return false;
+        };
+        let shorthand = self.slice(tag_end, head_end);
+        self.check_attributes(first_attr, shorthand);
+        let element = Element {
+            tag: if tag.is_empty() { "div" } else { tag },
+            shorthand,
+            attrs: (first_attr as u32, self.ast.attrs.len() as u32),
+        };
+        self.open(
+            FrameKind::Element,
+            NodeKind::Element(element),
+            start,
+            head_end,
+        );
+        if has_text {
+            self.string();
+        }
+        true
+    }
+
+    /// Reads attributes up to the end of the line or a quoted string. Returns
+    /// whether there is a string, or `None` if an attribute was unreadable.
+    fn attributes(&mut self) -> Option<bool> {
+        while self.pos < self.end {
+            if self.peek() != Some(b' ') {
+                self.report_char("expected a space before the next attribute or text");
+                return None;
+            }
+            self.take_while(|b| b == b' ');
+            match self.peek() {
+                Some(b'"') => return Some(true),
+                Some(b'a'..=b'z' | b'A'..=b'Z' | b'_') => self.attribute()?,
+                Some(b'{') => {
+                    self.phase_2(self.pos, self.pos + 1, "interpolation arrives");
+                    return None;
+                }
+                _ => {
+                    self.report_char("expected an attribute or quoted text")
+                        .help("put text in double quotes");
+                    return None;
+                }
+            }
+        }
+        Some(false)
+    }
+
+    fn attribute(&mut self) -> Option<()> {
+        let start = self.pos;
+        let name = self.take_while(|b| is_name_byte(b) || b == b':');
+        let mut value = None;
+        if self.peek() == Some(b'=') {
+            self.pos += 1;
+            value = Some(match self.peek() {
+                Some(b'"') => self.attribute_string()?,
+                None | Some(b' ' | b'\t') => {
+                    self.report(
+                        start,
+                        self.pos,
+                        format!("expected a value right after `{name}=`"),
+                    )
+                    .help(format!("for an empty value, write `{name}=\"\"`"));
+                    return None;
+                }
+                _ => self.bare_value()?,
+            });
+        }
+        self.ast.attrs.push(Attr {
+            span: span(start, self.pos),
+            name,
+            value,
+        });
+        Some(())
+    }
+
+    fn bare_value(&mut self) -> Option<Str<'s>> {
+        let value = self.take_while(|b| !matches!(b, b' ' | b'\t' | b'"' | b'{' | b'}'));
+        match self.peek() {
+            Some(b'{') => {
+                self.phase_2(self.pos, self.pos + 1, "interpolation arrives")
+                    .help("for a literal brace, quote the value and write `\\{`");
+                None
+            }
+            Some(b @ (b'"' | b'}')) => {
+                self.report(
+                    self.pos,
+                    self.pos + 1,
+                    format!("a value without quotes cannot contain `{}`", char::from(b)),
+                )
+                .help("quote the whole value");
+                None
+            }
+            _ => Some(Str::literal(value)),
+        }
+    }
+
+    fn attribute_string(&mut self) -> Option<Str<'s>> {
+        let open = self.pos;
+        self.pos += 1;
+        loop {
+            match self.peek() {
+                None => {
+                    self.unclosed_string(open);
+                    return None;
+                }
+                Some(b'"') => {
+                    let value = self.slice(open + 1, self.pos);
+                    self.pos += 1;
+                    return Some(Str::quoted(value));
+                }
+                Some(b'\\') => {
+                    if !self.escape(b"\\\"{}") {
+                        return None;
+                    }
+                }
+                Some(b'{' | b'}') => {
+                    self.unescaped_brace();
+                    return None;
+                }
+                Some(_) => self.pos += 1,
+            }
+        }
+    }
+
+    /// Reports repeated attributes and those that repeat the shorthand. HTML
+    /// attribute names ignore case, so this does too.
+    fn check_attributes(&mut self, first: usize, shorthand: &str) {
+        let attrs = self.ast.attrs.get(first..).unwrap_or_default();
+        let mut names: Vec<(usize, &'s str)> = attrs
+            .iter()
+            .map(|a| (a.span.start as usize, a.name))
+            .collect();
+        for (at, name) in &names {
+            for (attr, sigil) in [("class", '.'), ("id", '#')] {
+                if name.eq_ignore_ascii_case(attr) && shorthand.contains(sigil) {
+                    self.report(
+                        *at,
+                        at + name.len(),
+                        format!("`{attr}=` cannot be combined with `{sigil}{attr}` shorthand"),
+                    );
+                }
+            }
+        }
+        // Sorting keeps a line with a million attributes from taking
+        // quadratic time. It is stable, so the later of two is reported.
+        names.sort_by(|(_, a), (_, b)| {
+            let lower = |s: &'s str| s.bytes().map(|b| b.to_ascii_lowercase());
+            lower(a).cmp(lower(b))
+        });
+        for pair in names.windows(2) {
+            let (at, name) = pair[1];
+            if name.eq_ignore_ascii_case(pair[0].1) {
+                self.report(at, at + name.len(), format!("duplicate attribute `{name}`"));
+            }
+        }
+    }
+
+    fn check_theme_duplicates(&mut self) {
+        let mut names: Vec<(&'s str, usize)> = self
+            .ast
+            .theme
+            .iter()
+            .map(|t| (t.name, t.span.start as usize))
+            .collect();
+        names.sort_unstable();
+        for pair in names.windows(2) {
+            let (name, at) = pair[1];
+            if name == pair[0].0 {
+                self.report(at, at + name.len(), format!("`{name}` is already set"));
+            }
+        }
+    }
+
+    // Tree building.
+
+    /// Adds a node to the innermost container.
+    pub(crate) fn push(&mut self, kind: NodeKind<'s>, start: usize, end: usize) -> NodeId {
+        // The source is at most 4 MiB and every node covers part of it.
+        let id = NodeId(self.ast.nodes.len() as u32);
+        self.ast.nodes.push(Node {
+            span: span(start, end),
+            kind,
+            first_child: None,
+            next: None,
+        });
+        let Some(frame) = self.frames.last_mut() else {
+            return id;
+        };
+        let (parent, in_style) = (frame.node, frame.kind == FrameKind::Style);
+        let previous = frame.last_child.replace(id);
+        if in_style {
+            self.last_style = Some(id);
+        }
+        if let Some(previous) = previous {
+            if let Some(node) = self.node_mut(previous) {
+                node.next = Some(id);
+            }
+        } else if let Some(parent) = parent {
+            if let Some(node) = self.node_mut(parent) {
+                node.first_child = Some(id);
+            }
+        } else if in_style {
+            self.ast.first_style = Some(id);
+        } else {
+            self.ast.first_body = Some(id);
+        }
+        id
+    }
+
+    /// Adds a node and makes it the innermost container.
+    pub(crate) fn open(&mut self, frame: FrameKind, kind: NodeKind<'s>, start: usize, end: usize) {
+        let node = self.push(kind, start, end);
+        self.frames.push(Frame {
+            kind: frame,
+            node: Some(node),
+            last_child: None,
+        });
+    }
+
+    pub(crate) fn node_mut(&mut self, id: NodeId) -> Option<&mut Node<'s>> {
+        self.ast.nodes.get_mut(id.0 as usize)
+    }
+
+    pub(crate) fn set_leaf(&mut self, line: &Line, what: &'static str) {
+        self.leaf = Some((line.width / 2, what));
+    }
+
+    // Reading the current line.
+
+    pub(crate) fn peek(&self) -> Option<u8> {
+        if self.pos < self.end {
+            self.src.as_bytes().get(self.pos).copied()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn take_while(&mut self, accept: impl Fn(u8) -> bool) -> &'s str {
+        let start = self.pos;
+        while self.peek().is_some_and(&accept) {
+            self.pos += 1;
+        }
+        self.slice(start, self.pos)
+    }
+
+    /// `src[start..end]`. Offsets always sit next to an ASCII byte or a line
+    /// edge, so they are valid; if that is ever wrong, release builds lose the
+    /// text instead of crashing.
+    pub(crate) fn slice(&self, start: usize, end: usize) -> &'s str {
+        let text = self.src.get(start..end);
+        debug_assert!(text.is_some(), "bad slice {start}..{end}");
+        text.unwrap_or_default()
+    }
+
+    /// Steps over a backslash and the character it escapes.
+    pub(crate) fn escape(&mut self, allowed: &[u8]) -> bool {
+        let start = self.pos;
+        self.pos += 1;
+        match self.peek() {
+            // The string is unclosed, which the caller is about to notice.
+            None => true,
+            Some(b) if allowed.contains(&b) => {
+                self.pos += 1;
+                true
+            }
+            Some(_) => {
+                let end = self.pos + self.char_at(self.pos).map_or(0, char::len_utf8);
+                let text = self.slice(start, end);
+                self.report(start, end, format!("unknown escape `{text}`"))
+                    .help("for a literal backslash, write `\\\\`");
+                false
+            }
+        }
+    }
+
+    fn char_at(&self, at: usize) -> Option<char> {
+        self.src.get(at..self.end)?.chars().next()
+    }
+
+    // Reporting.
+
+    /// Records a problem in `start..end`.
+    pub(crate) fn report(
+        &mut self,
+        start: usize,
+        end: usize,
+        message: impl Into<String>,
+    ) -> Report<'_> {
+        if self.frames.last().map(|f| f.kind) == Some(FrameKind::Page) {
+            self.page_is_damaged = true;
+        }
+        if self.stopped {
+            return Report(None);
+        }
+        if self.diagnostics.len() == MAX_DIAGNOSTICS {
+            self.stopped = true;
+            self.diagnostics.push(Diagnostic::new(
+                span(start, end),
+                format!("too many errors, stopped after {MAX_DIAGNOSTICS}"),
+            ));
+            return Report(None);
+        }
+        self.diagnostics
+            .push(Diagnostic::new(span(start, end), message));
+        Report(self.diagnostics.last_mut())
+    }
+
+    /// Reports the character at the current position.
+    pub(crate) fn report_char(&mut self, message: &str) -> Report<'_> {
+        let found = self.char_at(self.pos);
+        let end = self.pos + found.map_or(0, char::len_utf8);
+        let message = match found {
+            Some(c) if c.is_control() => format!("{message}, found `{}`", c.escape_debug()),
+            Some(c) => format!("{message}, found `{c}`"),
+            None => message.to_owned(),
+        };
+        self.report(self.pos, end, message)
+    }
+
+    pub(crate) fn phase_2(
+        &mut self,
+        start: usize,
+        end: usize,
+        what: impl std::fmt::Display,
+    ) -> Report<'_> {
+        self.report(start, end, format!("{what} in Phase 2"))
+    }
+
+    pub(crate) fn unclosed_string(&mut self, open: usize) {
+        self.report(open, open + 1, "unclosed string")
+            .help("end it with `\"` on the same line");
+    }
+
+    pub(crate) fn unescaped_brace(&mut self) {
+        let brace = if self.peek() == Some(b'{') { '{' } else { '}' };
+        self.report(self.pos, self.pos + 1, format!("unescaped `{brace}`"))
+            .help(format!(
+                "write `\\{brace}`; interpolation arrives in Phase 2"
+            ));
+    }
+}
+
+/// A recorded problem, for attaching help. Empty once the parser has stopped.
+pub(crate) struct Report<'a>(Option<&'a mut Diagnostic>);
+
+impl Report<'_> {
+    pub(crate) fn help(self, help: impl Into<String>) {
+        if let Some(diagnostic) = self.0 {
+            diagnostic.help = Some(help.into());
+        }
+    }
+}
+
+/// Offsets fit in `u32` because larger sources are rejected before parsing.
+pub(crate) fn span(start: usize, end: usize) -> Span {
+    Span::new(start as u32, end as u32)
+}
+
+pub(crate) fn is_name_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+}
