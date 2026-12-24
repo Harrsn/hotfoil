@@ -45,6 +45,11 @@ jobs:
         run: |
           bin=target/x86_64-unknown-linux-musl/release/hotfoil
           ls -lh "$bin"
+          # The budget in ARCHITECTURE.md.
+          if [ "$(stat -c %s "$bin")" -ge 15000000 ]; then
+            echo "binary is over 15 MB" >&2
+            exit 1
+          fi
           "$bin" --version
           if readelf -l "$bin" | grep -q INTERP; then
             echo "binary is dynamically linked" >&2
