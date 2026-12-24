@@ -20,7 +20,7 @@ pub(crate) const VOID: [&str; 13] = [
 ];
 
 /// Attributes that a browser navigates to or loads.
-const URL_ATTRIBUTES: [&str; 4] = ["action", "formaction", "href", "src"];
+const URL_ATTRIBUTES: [&str; 5] = ["action", "data", "formaction", "href", "src"];
 
 pub(crate) fn is_url_attribute(name: &str) -> bool {
     URL_ATTRIBUTES
@@ -45,10 +45,14 @@ pub(crate) fn file<'s>(
         has_markdown,
         report,
         items: Vec::new(),
+        in_head: false,
     };
     checker.role();
     checker.data_names();
     checker.props();
+    checker.in_head = true;
+    checker.nodes(file.ast.head());
+    checker.in_head = false;
     checker.nodes(file.ast.body());
 }
 
@@ -99,6 +103,7 @@ struct Checker<'a, 's> {
     report: &'a mut Reporter,
     /// The names from each `@for` around the current node, innermost last.
     items: Vec<(&'s str, Option<&'a Shape<'s>>)>,
+    in_head: bool,
 }
 
 impl<'a, 's> Checker<'a, 's> {
@@ -179,8 +184,17 @@ impl<'a, 's> Checker<'a, 's> {
             if self.report.is_stopped() {
                 return;
             }
+            if self.in_head && !self.belongs_in_head(node) {
+                continue;
+            }
             match &node.kind {
-                NodeKind::Element(element) => self.element(node, element),
+                NodeKind::Element(element) => {
+                    self.element(node, element);
+                    if self.in_head {
+                        // Content would be an error, which has been reported.
+                        continue;
+                    }
+                }
                 NodeKind::Call(call) => self.call(node, call),
                 NodeKind::Text(text) | NodeKind::Code(text) => {
                     self.text(*text);
@@ -205,6 +219,80 @@ impl<'a, 's> Checker<'a, 's> {
             }
             self.nodes(self.file.ast.children(node));
         }
+    }
+
+    /// Reports anything in `@head` that is not a tag for it, or a condition or
+    /// loop around some.
+    fn belongs_in_head(&mut self, node: &Node<'s>) -> bool {
+        let what = match &node.kind {
+            NodeKind::For { .. } | NodeKind::If { .. } | NodeKind::Else => return true,
+            NodeKind::Element(element) => {
+                if let "meta" | "link" = element.tag {
+                    return self.head_element(node, element);
+                }
+                format!("`{}`", element.tag)
+            }
+            NodeKind::Call(call) => format!("`{}`", call.name),
+            NodeKind::Slot => "`@slot`".to_owned(),
+            NodeKind::Markdown { .. } => "`@markdown`".to_owned(),
+            _ => "text".to_owned(),
+        };
+        self.report
+            .report(node.span, format!("{what} cannot be in `@head`"))
+            .help("it holds only `meta` and `link`, and `@if` and `@for` around them");
+        false
+    }
+
+    /// Checks a `meta` or `link` for what the compiler or server writes, and
+    /// for what makes it do nothing.
+    fn head_element(&mut self, node: &Node<'s>, element: &Element<'s>) -> bool {
+        let attrs = self.file.ast.attrs(element);
+        let named = |name: &str| attrs.iter().find(|a| a.name.eq_ignore_ascii_case(name));
+        let mut fail = |span, message: String, help: &str| {
+            self.report.report(span, message).help(help);
+            false
+        };
+        if element.tag == "link" {
+            for name in ["rel", "href"] {
+                if named(name).is_none_or(|attr| attr.value.is_none()) {
+                    let help = "for example `link rel=icon href=/favicon.svg`";
+                    return fail(node.span, format!("`link` needs `{name}`"), help);
+                }
+            }
+            return true;
+        }
+        if let Some(attr) = named("charset") {
+            let help = "every page is UTF-8, and says so";
+            return fail(attr.span, "`charset` cannot be set".to_owned(), help);
+        }
+        if let Some(attr) = named("http-equiv") {
+            let help = "set headers and redirects in the configuration of the server";
+            return fail(attr.span, "`http-equiv` cannot be set".to_owned(), help);
+        }
+        let Some(attr) = named("name").or_else(|| named("property")) else {
+            let help = "for example `meta property=og:type content=website`";
+            return fail(
+                node.span,
+                "`meta` needs `name` or `property`".to_owned(),
+                help,
+            );
+        };
+        let name = attr
+            .value
+            .map(literal)
+            .into_iter()
+            .flatten()
+            .collect::<String>();
+        let help = match name.to_ascii_lowercase().as_str() {
+            "description" => "set `description` in `@page`, or at the top of a Markdown page",
+            "viewport" => "the compiler writes one that fits every screen",
+            _ if named("content").is_none_or(|attr| attr.value.is_none()) => {
+                let help = "for example `meta property=og:type content=website`";
+                return fail(node.span, "`meta` needs `content`".to_owned(), help);
+            }
+            _ => return true,
+        };
+        fail(attr.span, format!("`{name}` is already there"), help)
     }
 
     fn repeat(&mut self, node: &'a Node<'s>, item: &'s str, list: &'s str) {
@@ -232,7 +320,9 @@ impl<'a, 's> Checker<'a, 's> {
 
     fn element(&mut self, node: &'a Node<'s>, element: &Element<'s>) {
         let tag = element.tag;
-        if let Some(help) = reserved(tag) {
+        if !self.in_head
+            && let Some(help) = reserved(tag)
+        {
             self.report
                 .report(node.span, format!("`{tag}` cannot be used as an element"))
                 .help(help);
@@ -243,6 +333,13 @@ impl<'a, 's> Checker<'a, 's> {
                 .help("HTML has no closing tag for it; put the content next to it");
         }
         for attr in self.file.ast.attrs(element) {
+            if let Some(help) = runs_scripts(attr.name) {
+                let start = attr.span.start;
+                let span = Span::new(start, start + attr.name.len() as u32);
+                self.report
+                    .report(span, format!("`{}` cannot be used", attr.name))
+                    .help(help);
+            }
             let Some(value) = attr.value else {
                 continue;
             };
@@ -518,11 +615,27 @@ fn reserved(tag: &str) -> Option<&'static str> {
         "html" | "head" | "body" | "base" => {
             Some("the compiler writes the document around your elements")
         }
-        "title" | "meta" => Some("set `title` and `description` in `@page`"),
+        "title" => Some("set `title` in `@page`"),
+        "meta" => Some("set `title` and `description` in `@page`, and put others in `@head`"),
         "style" => Some("use `@style`"),
         "script" => Some("scripts are not supported yet"),
         _ => None,
     }
+}
+
+/// What to do instead of using the attribute `name`, if its value would run as
+/// a script or be read as a document. A value from a data file would then do
+/// more than show up as text.
+fn runs_scripts(name: &str) -> Option<&'static str> {
+    if name.eq_ignore_ascii_case("srcdoc") {
+        return Some("write the document as a page of its own, and use `src`");
+    }
+    // Browsers keep adding events, so there is no list of them.
+    let event = name
+        .get(2..)
+        .filter(|_| name[..2].eq_ignore_ascii_case("on"))?;
+    let is_event = !event.is_empty() && event.bytes().all(|b| b.is_ascii_alphabetic());
+    is_event.then_some("scripts are not supported yet")
 }
 
 /// The text up to the first value.

@@ -1,0 +1,26 @@
+name: macOS
+
+# Apart from CI because GitHub often has no machine free, and cancels a job that
+# waited for 15 minutes. That says nothing about the code, and should not hold
+# up what follows CI. A test that fails still makes this red.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --workspace

@@ -1,0 +1,25 @@
+@use "components/card.foil" as Card
+
+@props
+  title: string
+  description: string = ""
+  image: url = ""
+
+@head
+  link rel=icon href=/favicon.svg type=image/svg+xml
+  meta property=og:title content={title}
+  @if description
+    meta property=og:description content={description}
+  @if image
+    meta property=og:image content={image}
+  @else
+    meta property=og:image content=https://example.com/default.png
+
+@style
+  .page
+    margin: 0
+
+Card
+main.page
+  @slot
+Card
