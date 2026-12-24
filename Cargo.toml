@@ -75,8 +75,20 @@ codegen-units = 1
 strip = "symbols"
 # Unwinding stays on: a panic in one request must not take the server down.
 
-# Encoding images is the one place where it does help.
+# Working on images is the one place where it does help.
+[profile.release.package.hotfoil-assets]
+opt-level = 3
+
+[profile.release.package.image]
+opt-level = 3
+
 [profile.release.package.rav1e]
+opt-level = 3
+
+[profile.release.package.ravif]
+opt-level = 3
+
+[profile.release.package.v_frame]
 opt-level = 3
 
 # These run once or rarely, so small matters more than fast.
