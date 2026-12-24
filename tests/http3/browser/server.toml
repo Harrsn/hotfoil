@@ -1,0 +1,12 @@
+# For tests/http3/README.md. Put your own name and address in.
+[listen]
+http3 = true
+
+[acme]
+accept_terms = true
+email = "you@example.com"
+storage = "acme"
+
+[[site]]
+hosts = ["h3.example.com"]
+root = "dist"

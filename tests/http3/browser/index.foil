@@ -1,0 +1,13 @@
+@page
+  title: HTTP/3 check
+
+@head
+  meta name=robots content=noindex
+
+main
+  h1 "HTTP/3 check"
+  p "This is a test server for "
+    a href=https://github.com/Harrsn/hotfoil "HotFoil"
+    "."
+  p
+    a href=/check.html "Start the check"
