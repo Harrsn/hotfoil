@@ -22,7 +22,7 @@ tag.class#id attr=value flag "text"
 |---|---|
 | Tag | Any standard HTML element except `svg` and `math`, or a custom element containing `-`. Leave it out and `.card` or `#main` means `div`. |
 | `.class`, `#id` | Follow the tag with no spaces. Several classes are allowed, one id. |
-| Attributes | `name=bare`, `name="quoted"` or a bare `name` for a flag. Flags are lowercase, so that forgotten quotes in `p Hello world` are an error. A bare value ends at whitespace and cannot contain `"`, `{` or `}`, but it can be a single `{name}`. |
+| Attributes | `name=bare`, `name="quoted"` or a bare `name` for a flag, such as `hidden` or `required`. A word that HTML has no flag for is an error, so that forgotten quotes in `p hello world` are noticed. Any name with a `-` can be a flag, and so can every attribute of a custom element. A bare value ends at whitespace and cannot contain `"`, `{` or `}`, but it can be a single `{name}`. |
 | Text | A quoted string at the end of the line. |
 
 Tags, names and attribute names are ASCII. Attribute names ignore case when checked for duplicates, as in HTML.

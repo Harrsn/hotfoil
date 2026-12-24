@@ -77,6 +77,38 @@ fn heads() {
         ("dvi", "1:1: unknown tag `dvi` | did you mean `div`?"),
         ("paragraph", "1:1: unknown tag `paragraph`"),
         (
+            "svg width=1",
+            "1:1: unknown tag `svg` | save the picture in `public`, and use `img src=/picture.svg`",
+        ),
+        (
+            "p: \"x\"",
+            "1:2: expected a space after the element name, found `:`",
+        ),
+        (
+            "a href: /x",
+            "1:3: expected a value right after `href` | write `href=value`, without a space",
+        ),
+        (
+            "div .card",
+            "1:5: expected an attribute or quoted text, found `.` | write it without a space, such as `div.card`",
+        ),
+        (
+            "p.a #b",
+            "1:5: expected an attribute or quoted text, found `#` | write it without a space, such as `p.a#b`",
+        ),
+        (
+            "p \"{{x}}\"",
+            "1:4: expected `{name}` | use one brace on each side; for a literal one, write `\\{`",
+        ),
+        (
+            "@elseif x",
+            "1:1: unknown directive `@elseif` | put an `@if` inside `@else`",
+        ),
+        (
+            "@import \"x\"",
+            "1:1: unknown directive `@import` | include a component with `@use`",
+        ),
+        (
             "h1. \"x\"",
             "1:3: expected a name after `.` | names start with a letter, `_` or `-`",
         ),
@@ -95,7 +127,7 @@ fn heads() {
         ),
         (
             "<p>",
-            "1:1: expected an element, a directive or quoted text, found `<` | put text in double quotes",
+            "1:1: expected an element, a directive or quoted text, found `<` | write an element without `<` and `>`, such as `p \"text\"`",
         ),
         (
             "Card.wide",
