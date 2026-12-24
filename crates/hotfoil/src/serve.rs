@@ -13,8 +13,17 @@ use crate::say;
 /// How long requests can take to finish after the server was told to stop.
 const GRACE: Duration = Duration::from_secs(30);
 
+/// How long the last lines of the log can take.
+const LOG_PATIENCE: Duration = Duration::from_secs(5);
+
 /// Serves one built site on this machine only, to see it as visitors would.
 pub(crate) fn preview(dir: &Path, port: u16) -> Result<(), String> {
+    if !dir.exists() {
+        return Err(format!(
+            "error: there is no {}; write a site there with `hotfoil build`",
+            dir.display()
+        ));
+    }
     let site = config::Site::preview(dir);
     let server = ServerConfig {
         http: Some(SocketAddr::from((Ipv4Addr::LOCALHOST, port))),
@@ -58,6 +67,8 @@ struct Reload {
     log: Log,
 }
 
+// Only a signal starts this, and Windows has none for it.
+#[cfg(unix)]
 impl Reload {
     fn run(&self, handle: &ServerHandle) {
         let result = config::read(&self.path)
@@ -87,7 +98,8 @@ fn run(
         .enable_all()
         .build()
         .map_err(|error| format!("error: cannot start: {error}"))?;
-    runtime
+    let ending = log.clone();
+    let result = runtime
         .block_on(async {
             let server = Server::bind(config, hosts, log).await?;
             let handle = server.handle();
@@ -97,7 +109,9 @@ fn run(
             server.run(signals.stop(handle, reload), GRACE).await;
             Ok::<_, io::Error>(())
         })
-        .map_err(|error| format!("error: {error}"))
+        .map_err(|error| format!("error: {error}"));
+    ending.flush(LOG_PATIENCE);
+    result
 }
 
 #[cfg(unix)]

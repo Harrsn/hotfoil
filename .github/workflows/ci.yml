@@ -28,10 +28,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+        # macOS has a workflow of its own, macos.yml.
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      # Some code is only for Windows, and the lint job never sees it.
+      - if: runner.os == 'Windows'
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
   static-binary:

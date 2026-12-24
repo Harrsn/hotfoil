@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>HTTP/3 check</title>
+<style>
+  body { font: 1.125rem/1.5 system-ui, sans-serif; margin: 2rem; max-width: 40rem }
+  output { font-weight: 700 }
+</style>
+<h1>HTTP/3 check</h1>
+<p>This page came over <output id="page">…</output>. The last 20 requests came over <output id="files">…</output>.</p>
+<p id="verdict"></p>
+<p>A browser learns about HTTP/3 from its first visit, so the first page is expected to say <code>h2</code>. Reload it up to five times, a few seconds apart.</p>
+<p><small id="agent"></small></p>
+<script>
+  const name = (entry) => entry?.nextHopProtocol || "something that the browser does not tell";
+  const page = name(performance.getEntriesByType("navigation")[0]);
+  document.querySelector("#page").textContent = page;
+  document.querySelector("#agent").textContent = navigator.userAgent;
+  (async () => {
+    const seen = {};
+    for (let i = 0; i < 20; i++) {
+      const url = new URL(`/?${Date.now()}-${i}`, location.href).href;
+      await (await fetch(url, { cache: "no-store" })).text();
+      const protocol = name(performance.getEntriesByName(url)[0]);
+      seen[protocol] = (seen[protocol] || 0) + 1;
+    }
+    document.querySelector("#files").textContent =
+      Object.entries(seen).map(([protocol, count]) => `${protocol} (${count})`).join(", ");
+    document.querySelector("#verdict").textContent =
+      page === "h3" && seen.h3 === 20 ? "Everything used HTTP/3." : "Not everything used HTTP/3.";
+  })();
+</script>
+</html>

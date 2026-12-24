@@ -1,6 +1,6 @@
 //! The production server: listeners, connections and sites.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::future::Future;
 use std::io;
@@ -25,7 +25,7 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::acme::{self, Acme, CHALLENGE, Challenges};
 use crate::deploy::{self, DEPLOY, Deployable, Live, Nonces, PREVIEW, Stage};
-use crate::dynamic::{DynamicRequest, DynamicRoute};
+use crate::dynamic::{BODY_TIMEOUT, DynamicRequest, DynamicRoute, MAX_BODIES, read_body};
 use crate::http3;
 use crate::idle::Idle;
 use crate::log::{Level, Line, Log};
@@ -147,6 +147,8 @@ pub(crate) struct Shared {
     metrics: Metrics,
     log: Log,
     clients: Mutex<HashMap<IpAddr, usize>>,
+    /// The memory for the bodies of requests.
+    bodies: Semaphore,
     proxies: Vec<IpAddr>,
     /// By directory. Kept while the configuration changes around them.
     stages: Mutex<HashMap<PathBuf, Arc<Stage>>>,
@@ -186,6 +188,8 @@ impl ServerHandle {
     pub fn replace(&self, hosts: Vec<Host>) -> io::Result<()> {
         let files = certificate_files(&hosts)?;
         let managed = managed(&hosts);
+        let secure = hosts.iter().filter(|host| host.tls != Tls::Off);
+        let secure: HashSet<_> = secure.flat_map(|host| host.names.clone()).collect();
         if self.0.https_port.is_none() && hosts.iter().any(|host| host.tls != Tls::Off) {
             return Err(invalid(
                 "a site uses HTTPS now, which needs a restart of the server",
@@ -206,6 +210,7 @@ impl ServerHandle {
         for (names, certificate) in files {
             self.0.certificates.set(&names, &certificate);
         }
+        self.0.certificates.keep_only(&secure);
         *self.0.sites.write().unwrap_or_else(PoisonError::into_inner) = sites;
         Ok(())
     }
@@ -259,6 +264,7 @@ impl Server {
             metrics: Metrics::default(),
             log,
             clients: Mutex::default(),
+            bodies: Semaphore::new(MAX_BODIES),
             proxies: config.proxies,
             stages,
             nonces: Nonces::default(),
@@ -493,20 +499,15 @@ pub(crate) struct Client {
 impl Client {
     /// Returns `None` if this client has too many already.
     pub(crate) fn admit(shared: &Arc<Shared>, address: IpAddr) -> Option<Self> {
-        // One home usually has a whole /64.
-        let address = match address.to_canonical() {
-            IpAddr::V6(v6) if !v6.is_loopback() => {
-                IpAddr::V6(Ipv6Addr::from_bits(v6.to_bits() >> 64 << 64))
-            }
-            address => address,
-        };
+        let address = address.to_canonical();
+        // A server in front of this one passes on everyone's connections.
+        let is_proxy = address.is_loopback() || shared.proxies.contains(&address);
+        let address = home(address);
         let mut clients = shared
             .clients
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let count = clients.entry(address).or_insert(0);
-        // A server in front of this one passes on everyone's connections.
-        let is_proxy = address.is_loopback() || shared.proxies.contains(&address);
         if *count >= MAX_PER_CLIENT && !is_proxy {
             shared.metrics.refused.fetch_add(1, Ordering::Relaxed);
             return None;
@@ -532,6 +533,14 @@ impl Drop for Client {
                 clients.remove(&self.address);
             }
         }
+    }
+}
+
+/// What connections are counted by. One home usually has a whole /64.
+fn home(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from_bits(v6.to_bits() >> 64 << 64)),
+        address => address,
     }
 }
 
@@ -678,6 +687,9 @@ where
         let value = request.headers().get(name);
         value.map_or("", |value| value.to_str().unwrap_or("?"))
     };
+    // For the same reason that the query is not logged.
+    let referer = text(header::REFERER);
+    let referer = referer.split(['?', '#']).next().unwrap_or_default();
     // The rest of this one is as good as a password.
     let path = match request.uri().path() {
         path if path.starts_with(PREVIEW) => PREVIEW,
@@ -699,7 +711,7 @@ where
             .number("status", status.into())
             .number("bytes", bytes)
             .number("us", u64::try_from(took.as_micros()).unwrap_or(u64::MAX))
-            .text("referer", text(header::REFERER))
+            .text("referer", referer)
             .text("agent", text(header::USER_AGENT)),
     );
     response
@@ -778,15 +790,24 @@ where
             plain(StatusCode::FORBIDDEN, "Deploys need HTTPS.\n")
         }
     } else if let Some(route) = site.dynamic.get(uri.path()) {
+        let read = read_body(
+            request.body_mut(),
+            route.max_body,
+            &shared.bodies,
+            BODY_TIMEOUT,
+        );
+        // Held until there is an answer, because until then the body is.
+        let (body, _held) = match read.await {
+            Ok(read) => read,
+            Err(status) => return plain(status, "The server cannot take this request.\n"),
+        };
+        let uri = request.uri();
         let request = DynamicRequest {
             method: request.method().clone(),
             path: uri.path().to_owned(),
             query: uri.query().unwrap_or_default().to_owned(),
             headers: request.headers().clone(),
-            body: match deploy::read_limited(request.body_mut(), route.max_body).await {
-                Some(body) => body,
-                None => return plain(StatusCode::PAYLOAD_TOO_LARGE, "That is too much.\n"),
-            },
+            body,
             client,
             origin,
         };
@@ -891,6 +912,34 @@ async fn serve_metrics(listener: TcpListener, shared: Arc<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_clients_are_limited_and_not_proxies() {
+        let [proxy, client] = ["2001:db8::5", "2001:db8:1::5"].map(|a| a.parse().unwrap());
+        let config = ServerConfig {
+            proxies: vec![proxy],
+            ..ServerConfig::default()
+        };
+        let log = Log::new(io::sink());
+        let server = Server::bind(config, Vec::new(), log).await.unwrap();
+        let admit = |address| {
+            let clients = (0..MAX_PER_CLIENT + 1).map(|_| Client::admit(&server.shared, address));
+            clients.collect::<Vec<_>>().iter().flatten().count()
+        };
+        assert_eq!(admit(client), MAX_PER_CLIENT);
+        assert_eq!(admit(proxy), MAX_PER_CLIENT + 1);
+    }
+
+    #[test]
+    fn homes() {
+        for (address, expected) in [
+            ("192.0.2.1", "192.0.2.1"),
+            ("2001:db8:1:2:3:4:5:6", "2001:db8:1:2::"),
+        ] {
+            let address: IpAddr = address.parse().unwrap();
+            assert_eq!(home(address).to_string(), expected);
+        }
+    }
 
     #[test]
     fn splits_ports() {

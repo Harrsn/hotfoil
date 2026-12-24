@@ -125,7 +125,7 @@ If the build has an error, `git push` shows it and the site stays as it was.
 The usual build has no forms and no functions. To add them:
 
 ```sh
-cargo install --path crates/hotfoil --features forms,functions
+cargo install --path crates/hotfoil --locked --features forms,functions
 ```
 
 ```toml
@@ -157,7 +157,7 @@ path = "/api/hello"
 module = "hello.wasm"
 timeout_ms = 1000                 # the default
 memory_mb = 64                    # the default
-max_body_kb = 1024                # the default
+max_body_kb = 1024                # the default, and at most 65536
 env = { GREETING = "Hello" }
 ```
 
@@ -178,7 +178,7 @@ rustup target add wasm32-wasip1
 rustc --target wasm32-wasip1 -O hello.rs
 ```
 
-The request is in the variables of CGI (`REQUEST_METHOD`, `QUERY_STRING`, `HTTP_COOKIE` and so on), and its body is standard input. A `Status: 404` line sets the status. Standard error goes to the log. A function has no files and no network, and starts anew for each request.
+The request is in the variables of CGI (`REQUEST_METHOD`, `QUERY_STRING`, `HTTP_COOKIE` and so on), and its body is standard input. A `Status: 404` line sets the status. Standard error goes to the log. The time limit includes waiting. Headers with a `_` in their name are left out, because they would look like others. A function has no files and no network, and starts anew for each request.
 
 ## With systemd
 
@@ -243,8 +243,10 @@ One JSON object per line on standard output, for requests and for events:
 {"time":"2026-12-23T21:51:09Z","level":"info","message":"certificate for example.com is valid until 2027-03-23T20:51:08Z"}
 ```
 
-`us` is how long it took to find the response, in microseconds. Queries are left out, because they can hold secrets. Client addresses are personal data in many countries, so decide how long to keep them.
+`us` is how long it took to find the response, in microseconds. Queries are left out, also from `referer`, because they can hold secrets. Client addresses are personal data in many countries, so decide how long to keep them.
 
 ## Limits
 
 10,000 connections, 256 from one address, 128 requests at once on an HTTP/2 or HTTP/3 connection, 32 KB of headers. A connection is closed when nothing happens on it for 75 seconds.
+
+What visitors send to forms and functions has to arrive within 60 seconds, and can take 128 MB of memory at the same time. Beyond that, they get the status 408 or 503.
