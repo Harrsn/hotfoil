@@ -1,6 +1,6 @@
 //! Certificates, and choosing one for each connection.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -56,6 +56,12 @@ impl Certificates {
         for host in hosts {
             all.insert(host.clone(), certificate.clone());
         }
+    }
+
+    /// Forgets the certificates of all other hosts.
+    pub(crate) fn keep_only(&self, hosts: &HashSet<String>) {
+        let mut all = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|host, _| hosts.contains(host));
     }
 
     pub(crate) fn expiries(&self) -> Vec<(String, i64)> {

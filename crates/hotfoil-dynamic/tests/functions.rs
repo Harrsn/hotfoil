@@ -33,6 +33,8 @@ fn ask(function: &Dynamic, body: &str) -> DynamicResponse {
     let mut headers = HeaderMap::new();
     headers.insert("x-one", "1".parse().unwrap());
     headers.insert("proxy", "http://evil.example".parse().unwrap());
+    // Would be the same variable as `x-one`.
+    headers.insert("x_one", "2".parse().unwrap());
     let request = DynamicRequest {
         method: Method::POST,
         path: "/f".into(),
@@ -206,6 +208,24 @@ fn failures_are_contained() {
         let log = response.log.unwrap();
         assert!(log.contains(reason), "{name}: {log}");
     }
+}
+
+#[test]
+fn sleeping_counts_as_running() {
+    // Subscribes to a clock that fires in 20 seconds.
+    let text = r#"(module
+        (import "wasi_snapshot_preview1" "poll_oneoff"
+            (func $poll (param i32 i32 i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (func (export "_start")
+            (i32.store (i32.const 16) (i32.const 1))
+            (i64.store (i32.const 24) (i64.const 20000000000))
+            (drop (call $poll (i32.const 0) (i32.const 100) (i32.const 1) (i32.const 200)))))"#;
+    let function = function("sleep", text).unwrap();
+    let started = Instant::now();
+    let response = ask(&function, "");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(response.status.as_u16(), 504);
 }
 
 #[test]
