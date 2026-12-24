@@ -22,7 +22,7 @@ A. It works everywhere without setup. The token is kept out of the log and the `
 
 ## What is kept
 
-The last ten releases, the active one, and previews for two weeks. Files that none of them uses are removed after a deploy, but only when they have been there for a day, because they may belong to a deploy that is still uploading.
+The last ten releases, all those of the last hour, the active one, and previews for two weeks. Files that none of them uses are removed after a deploy, but only when they have been there for a day, because they may belong to a deploy that is still uploading.
 
 Files named by a hash are served from every release that is kept, so a page loaded just before a deploy still finds its images just after.
 

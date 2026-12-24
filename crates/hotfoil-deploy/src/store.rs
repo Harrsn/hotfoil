@@ -32,10 +32,15 @@ pub const MAX_BLOB_BYTES: u64 = 1024 * 1024 * 1024;
 /// that is still uploading.
 const UPLOAD_TIME: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// How long every release stays, however many follow it. Someone may still be
+/// loading the images of a page that was live a moment ago.
+const GRACE: Duration = Duration::from_secs(60 * 60);
+
 /// What the garbage collector keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Retention {
-    /// How many releases, the active one included.
+    /// How many releases, the active one included. There can be more of them
+    /// for an hour.
     pub releases: usize,
     /// How long a preview lasts.
     pub previews: Duration,
@@ -490,7 +495,7 @@ impl Store {
         let mut used = HashSet::new();
         for id in &ids {
             let is_old = deployed[..old].contains(&id);
-            if is_old && current.as_ref() != Some(id) {
+            if is_old && current.as_ref() != Some(id) && is_older(&self.release_path(id), GRACE) {
                 remove(&self.release_path(id))?;
                 continue;
             }

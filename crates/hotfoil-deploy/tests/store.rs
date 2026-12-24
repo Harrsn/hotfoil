@@ -151,6 +151,15 @@ fn nothing_incomplete_goes_live() {
 }
 
 #[test]
+fn many_quick_deploys_remove_nothing_yet() {
+    let store = Store::open(directory("quick")).unwrap();
+    for n in 0..10 {
+        deploy(&store, &[format!("{n}")]);
+    }
+    assert_eq!(store.releases().unwrap().len(), 10);
+}
+
+#[test]
 fn previews_are_kept_apart() {
     let store = Store::open(directory("previews")).unwrap();
     let live = deploy(&store, &texts(&["live"]));
@@ -214,6 +223,7 @@ fn collects_exactly_the_garbage() {
                     for path in files_in(&root.join("blobs"))
                         .into_iter()
                         .chain(files_in(&root.join("previews")).into_iter().take(1))
+                        .chain(files_in(&root.join("releases")))
                     {
                         let file = fs::File::options().append(true).open(&path).unwrap();
                         file.set_modified(long_ago).unwrap();

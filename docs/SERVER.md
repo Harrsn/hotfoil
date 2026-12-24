@@ -47,7 +47,7 @@ Paths are relative to the file. A key that does not exist is an error.
 | `root` | A directory that `hotfoil build` wrote. Use `--compress` for smaller responses |
 | `store` | Instead of `root`: where to keep what is [deployed](#deploying) |
 | `deploy_keys` | Who can deploy: a name for the log, and a public key |
-| `keep_releases` | How many releases to keep, 10 by default |
+| `keep_releases` | How many releases to keep, 10 by default. None is removed in its first hour |
 | `keep_previews_days` | How long previews last, 14 days by default |
 | `https` | `false` for plain HTTP, for example behind another server |
 | `certificate`, `key` | PEM files to use instead of ACME |
