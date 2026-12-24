@@ -24,7 +24,7 @@ AVIF with responsive sizes, font handling, content hashing, Brotli and gzip prec
 
 **Exit:** a warm build with unchanged images encodes nothing; `<img>` always ships with dimensions.
 
-## Phase 4: Production server
+## Phase 4: Production server (done, except for the 24-hour test)
 
 HTTP/1.1 and HTTP/2, TLS through ACME, virtual hosts, redirects, custom headers, structured logs, metrics, graceful shutdown.
 

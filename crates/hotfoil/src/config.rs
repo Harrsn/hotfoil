@@ -336,6 +336,23 @@ mod tests {
     }
 
     #[test]
+    fn the_examples_in_the_documentation_work() {
+        let text = include_str!("../../../docs/SERVER.md").replace("\r\n", "\n");
+        let mut blocks: Vec<_> = text
+            .split("```toml\n")
+            .skip(1)
+            .map(|rest| rest.split("```").next().unwrap().to_owned())
+            .collect();
+        assert_eq!(blocks.len(), 3);
+        // The second continues the first.
+        let options = blocks.remove(1);
+        blocks[0].push_str(&options);
+        for block in blocks {
+            assert_eq!(problem(&block), "", "{block}");
+        }
+    }
+
+    #[test]
     fn problems() {
         let site = "[[site]]\nroot = \"a\"\n";
         for (text, expected) in [

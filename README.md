@@ -2,7 +2,7 @@
 
 Write a page in a few indented lines. Compile it to plain HTML and CSS. Serve it and deploy it from the same binary.
 
-> **Status: pre-alpha.** You can write pages in `.foil` and Markdown, share components between them, fill them from TOML files, preview them with live reload and build them to plain files with optimized images. The production server and deploys come next. Follow [ROADMAP.md](ROADMAP.md).
+> **Status: pre-alpha.** You can write pages in `.foil` and Markdown, share components between them, fill them from TOML files, preview them with live reload and build them to plain files with optimized images. `hotfoil serve` runs them in production, with HTTP/2 and automatic certificates. Deploys and HTTP/3 come next. Follow [ROADMAP.md](ROADMAP.md).
 
 ```foil
 @page
@@ -51,7 +51,7 @@ hotfoil build examples/hello    # writes dist/
 - `index.foil` becomes `/` and `about.foil` becomes `/about`, written as `about/index.html`. More pages go in `pages/`, at any depth, in `.foil` or Markdown.
 - Keep components in any other directory and include them with `@use`. Lists and other data go in `.toml` files, read with `@data`.
 - Images and other files go in `public/`. `build` makes smaller versions of the images and keeps them in `.hotfoil/`.
-- [`docs/LANGUAGE.md`](docs/LANGUAGE.md) describes all of it.
+- [`docs/LANGUAGE.md`](docs/LANGUAGE.md) describes the language, and [`docs/SERVER.md`](docs/SERVER.md) how to run a public server.
 - Files in `public/` are copied as they are, so `public/logo.svg` is `/logo.svg`. Symlinks that lead out of `public/` are skipped, and so are symlinks to directories.
 - `dev` listens on `127.0.0.1` only. Use `--port` to change the port. If a page has an error, the browser shows it until the next good save.
 - `build` replaces the output directory as a whole, and only if every page compiles. It refuses to replace a directory that it did not write, which it recognizes by a `.hotfoil-build` file inside.
