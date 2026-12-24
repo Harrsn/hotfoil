@@ -127,6 +127,27 @@ fn components_reload_the_pages_that_use_them() {
 }
 
 #[test]
+fn data_files_reload_the_pages_that_use_them() {
+    let dir = directory("data_reload");
+    fs::create_dir(dir.join("data")).unwrap();
+    fs::write(dir.join("data/x.toml"), "xs = [\"one\"]").unwrap();
+    fs::write(dir.join("top.toml"), "ys = [\"top\"]").unwrap();
+    let uses = "@data xs from \"data/x.toml\"\n@data ys from \"top.toml\"\n";
+    let loops = "@for x in xs\n  b \"{x}\"\n@for y in ys\n  i \"{y}\"\n";
+    let source = [uses, &page("x"), loops].concat();
+    fs::write(dir.join("index.foil"), source).unwrap();
+    let dev = Dev::start(&dir);
+    assert!(dev.get("/").contains("<b>one</b><i>top</i>"));
+
+    let mut reloads = dev.open("/");
+    fs::write(dir.join("data/x.toml"), "xs = [\"one\", \"two\"]").unwrap();
+    reloads.wait();
+    eventually(&dev, "/", "<b>one</b><b>two</b>");
+    fs::write(dir.join("top.toml"), "ys = [\"new\"]").unwrap();
+    eventually(&dev, "/", "<i>new</i>");
+}
+
+#[test]
 fn a_directory_that_does_not_exist_is_an_error() {
     let output = Command::new(env!("CARGO_BIN_EXE_hotfoil"))
         .args(["dev", "no-such-directory"])

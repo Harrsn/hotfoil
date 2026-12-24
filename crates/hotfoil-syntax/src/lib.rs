@@ -12,8 +12,8 @@ mod span;
 mod tags;
 
 pub use ast::{
-    Ast, Attr, Call, Children, Element, Node, NodeKind, Page, Part, Parts, Prop, PropType, Str,
-    ThemeToken, Use,
+    Ast, Attr, Call, Children, Data, Element, Node, NodeKind, Page, Part, Parts, Prop, PropType,
+    Str, ThemeToken, Use,
 };
 pub use diagnostic::Diagnostic;
 pub use parser::{MAX_DEPTH, MAX_DIAGNOSTICS, MAX_SOURCE_BYTES, ParseResult, parse};

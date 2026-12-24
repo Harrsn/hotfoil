@@ -67,9 +67,9 @@ impl Summary {
     }
 }
 
-fn build(root: &Path, components: &mut Vec<PathBuf>) -> (Site, Summary) {
+fn build(root: &Path, used: &mut Vec<PathBuf>) -> (Site, Summary) {
     let started = Instant::now();
-    match Project::load(root, components) {
+    match Project::load(root, used) {
         Ok(project) => {
             let took = started.elapsed().as_secs_f64() * 1000.0;
             let pages = count(project.pages.len(), "page");
@@ -117,11 +117,11 @@ impl Watch {
     /// Builds, and watches the directories that the result depends on.
     fn build(&mut self) -> (Site, Summary) {
         loop {
-            let mut components = Vec::new();
-            let result = build(&self.root, &mut components);
+            let mut used = Vec::new();
+            let result = build(&self.root, &mut used);
             // A file in a directory that was not watched yet could have changed
             // after it was read, so read everything again.
-            if !self.watch_directories(&components) {
+            if !self.watch_directories(&used) {
                 return result;
             }
         }
@@ -182,13 +182,13 @@ impl Watch {
         }
     }
 
-    /// Watches `public/` and every directory of the site that has components in
-    /// it, as far as they exist. Returns whether any of them is new.
+    /// Watches `public/` and every directory of the site that has files in
+    /// use, as far as they exist. Returns whether any of them is new.
     ///
     /// Each is watched as a whole from the top. Windows does not let anyone
     /// rename a directory while one inside it is watched on its own.
-    fn watch_directories(&mut self, components: &[PathBuf]) -> bool {
-        let tops = components.iter().filter_map(|path| {
+    fn watch_directories(&mut self, used: &[PathBuf]) -> bool {
+        let tops = used.iter().filter_map(|path| {
             let inside = path.strip_prefix(&self.root).ok()?;
             Some(self.root.join(inside.components().next()?))
         });

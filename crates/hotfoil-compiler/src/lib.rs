@@ -10,6 +10,7 @@
 
 mod check;
 mod css;
+mod data;
 mod html;
 mod library;
 mod report;
@@ -31,7 +32,7 @@ pub struct Page {
     pub html: String,
 }
 
-/// Compiles one page that uses no components.
+/// Compiles one page that uses no components or data files.
 ///
 /// # Errors
 ///

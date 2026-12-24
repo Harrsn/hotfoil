@@ -19,6 +19,8 @@ pub struct Ast<'s> {
     pub theme_span: Option<Span>,
     /// Every `@use`, in source order.
     pub uses: Vec<Use<'s>>,
+    /// Every `@data`, in source order.
+    pub data: Vec<Data<'s>>,
     /// Every `@props` entry, in source order.
     pub props: Vec<Prop<'s>>,
     /// The `@props` directive itself, if there is one.
@@ -97,6 +99,22 @@ pub enum NodeKind<'s> {
     Call(Call<'s>),
     /// `@slot`. Its children are used if the call has none.
     Slot,
+    /// `@for item in list`. The block is the children.
+    For {
+        /// The name that the block uses for each item.
+        item: &'s str,
+        /// The path of the list, such as `shop.coffees`. The node's span ends
+        /// where this ends.
+        list: &'s str,
+    },
+    /// `@if condition`. The block is the children.
+    If {
+        /// The path of the value to look at. The node's span ends where this
+        /// ends.
+        condition: &'s str,
+    },
+    /// `@else`. Always the next sibling of an [`NodeKind::If`].
+    Else,
     /// A run of plain text.
     Text(Str<'s>),
     /// `*emphasis*`
@@ -180,6 +198,17 @@ pub struct Use<'s> {
     pub name: &'s str,
 }
 
+/// `@data coffees from "data/coffees.toml"`.
+#[derive(Clone, Copy, Debug)]
+pub struct Data<'s> {
+    /// The whole line.
+    pub span: Span,
+    /// The top-level key to take from the file, and the name it gets here.
+    pub name: &'s str,
+    /// The path, with the same guarantees as [`Use::path`].
+    pub path: &'s str,
+}
+
 /// `name: type` or `name: type = default` in `@props`.
 #[derive(Clone, Copy, Debug)]
 pub struct Prop<'s> {
@@ -246,7 +275,8 @@ pub struct Str<'s> {
 pub enum Part<'s> {
     /// Text, without its escaping backslash.
     Text(&'s str),
-    /// `{name}`, with the position of the whole.
+    /// `{name}` or a field of it, as in `{coffee.name}`: the path without the
+    /// braces, and the position of the whole.
     Value(&'s str, Span),
 }
 

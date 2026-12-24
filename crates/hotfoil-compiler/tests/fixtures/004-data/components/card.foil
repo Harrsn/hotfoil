@@ -1,0 +1,8 @@
+@props
+  title: string
+  price: number
+  sold_out: bool
+
+article data-sold-out={sold_out}
+  h2 "{title}: ${price}"
+  @slot

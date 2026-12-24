@@ -1,5 +1,6 @@
 //! Compiles one generated 10 KB page, in memory: once as plain elements, and
-//! once with a component for each section.
+//! once with a component for each section. Then the same amount of output from
+//! a loop over a data file.
 
 use std::hint::black_box;
 
@@ -91,7 +92,41 @@ fn page_of_components() -> String {
 fn compile_components(page: &str) -> Option<Page> {
     let mut library = Library::default();
     library.add_page("index.foil", page);
-    library.add_component("section.foil", SECTION);
+    library.add_file("section.foil", SECTION);
+    let site = library.finish().ok()?;
+    let (_, page) = site.pages().next()?;
+    page.ok()
+}
+
+const LOOP: &str = "\
+@page
+  title: Data
+@data parts from \"parts.toml\"
+@for part in parts
+  section
+    h2 \"Part {part.number}: {part.title}\"
+    p \"{part.text}\"
+    @if part.link
+      a href={part.link} title=\"Go to {part.title}\" \"Next\"
+";
+
+/// A data file of at least 10,240 bytes.
+fn data() -> String {
+    let mut source = String::new();
+    let mut n = 0;
+    while source.len() < 10 * 1024 {
+        n += 1;
+        source += &format!(
+            "[[parts]]\nnumber = {n}\ntitle = \"Fish & chips\"\ntext = \"Enough plain text to look like a sentence or two of prose, which is what most data has.\"\nlink = \"/part/{n}\"\n\n"
+        );
+    }
+    source
+}
+
+fn compile_data(data: &str) -> Option<Page> {
+    let mut library = Library::default();
+    library.add_page("index.foil", LOOP);
+    library.add_file("parts.toml", data);
     let site = library.finish().ok()?;
     let (_, page) = site.pages().next()?;
     page.ok()
@@ -109,6 +144,13 @@ fn bench(c: &mut Criterion) {
     group.throughput(Throughput::Bytes(source.len() as u64));
     group.bench_function("components_10kb", |b| {
         b.iter(|| compile_components(black_box(&source)));
+    });
+
+    let source = data();
+    assert!(compile_data(&source).is_some());
+    group.throughput(Throughput::Bytes(source.len() as u64));
+    group.bench_function("data_10kb", |b| {
+        b.iter(|| compile_data(black_box(&source)));
     });
     group.finish();
 }

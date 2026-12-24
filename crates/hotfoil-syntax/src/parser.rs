@@ -2,7 +2,8 @@
 //! Quoted text is in `inline.rs`, style and theme lines in `css.rs`.
 
 use crate::ast::{
-    Ast, Attr, Call, Element, Node, NodeId, NodeKind, Page, Prop, PropType, Str, ThemeToken, Use,
+    Ast, Attr, Call, Data, Element, Node, NodeId, NodeKind, Page, Prop, PropType, Str, ThemeToken,
+    Use,
 };
 use crate::{Diagnostic, Span, tags};
 
@@ -18,8 +19,11 @@ pub const MAX_DEPTH: usize = 256;
 /// first few, and finding the line of each one costs a scan of the file.
 pub const MAX_DIAGNOSTICS: usize = 100;
 
-const DIRECTIVES: [&str; 6] = ["page", "props", "slot", "style", "theme", "use"];
-const LATER_DIRECTIVES: [&str; 4] = ["data", "else", "for", "if"];
+const DIRECTIVES: [&str; 10] = [
+    "data", "else", "for", "if", "page", "props", "slot", "style", "theme", "use",
+];
+/// The directives that are part of the markup.
+const INNER_DIRECTIVES: [&str; 4] = ["else", "for", "if", "slot"];
 const PROP_TYPES: [PropType; 4] = [
     PropType::String,
     PropType::Url,
@@ -113,6 +117,9 @@ pub(crate) struct Parser<'s> {
     /// Whether something in `@page` was unreadable, so a key may be missing
     /// only because of an error already reported.
     page_is_damaged: bool,
+    /// The indentation of the last line, if it was an unreadable `@if`. An
+    /// `@else` after it is not a problem of its own.
+    broken_if: Option<usize>,
     diagnostics: Vec<Diagnostic>,
     stopped: bool,
 }
@@ -135,6 +142,7 @@ impl<'s> Parser<'s> {
             last_style: None,
             page_keys: Vec::new(),
             page_is_damaged: false,
+            broken_if: None,
             diagnostics: Vec::new(),
             stopped: false,
         }
@@ -343,21 +351,19 @@ impl<'s> Parser<'s> {
         self.pos += 1;
         let name = self.take_while(is_name_byte);
         let end = self.pos;
-        if LATER_DIRECTIVES.contains(&name) {
-            self.phase_2(start, end, format!("`@{name}` arrives"));
-            return false;
-        }
         if !DIRECTIVES.contains(&name) {
             let report = self.report(start, end, format!("unknown directive `@{name}`"));
             match tags::closest(name, &DIRECTIVES) {
                 Some(close) => report.help(format!("did you mean `@{close}`?")),
-                None => report.help(
-                    "the directives are `@page`, `@theme`, `@style`, `@use`, `@props` and `@slot`",
-                ),
+                None => report.help(format!(
+                    "the directives are `@{}`",
+                    DIRECTIVES.join("`, `@")
+                )),
             }
             return false;
         }
-        if line.width > 0 && name != "slot" {
+        let broken_if = self.broken_if.take();
+        if line.width > 0 && !INNER_DIRECTIVES.contains(&name) {
             self.report(
                 start,
                 end,
@@ -365,8 +371,18 @@ impl<'s> Parser<'s> {
             );
             return false;
         }
-        if name == "use" {
-            return self.use_directive(line);
+        match name {
+            "use" => return self.use_directive(line),
+            "data" => return self.data_directive(line),
+            "for" => return self.for_directive(line),
+            "if" => {
+                let ok = self.if_directive(line);
+                if !ok {
+                    self.broken_if = Some(line.width);
+                }
+                return ok;
+            }
+            _ => {}
         }
         if self.pos < self.end {
             self.report(
@@ -418,6 +434,21 @@ impl<'s> Parser<'s> {
                 self.open(FrameKind::Element, NodeKind::Slot, start, end);
                 return true;
             }
+            "else" => {
+                let previous = self.frames.last().and_then(|f| f.last_child);
+                let follows_if = previous
+                    .and_then(|id| self.node_mut(id))
+                    .is_some_and(|node| matches!(node.kind, NodeKind::If { .. }));
+                if !follows_if {
+                    if broken_if != Some(line.width) {
+                        self.report(start, end, "`@else` has to come right after an `@if` block")
+                            .help("give it the same indentation as the `@if`");
+                    }
+                    return false;
+                }
+                self.open(FrameKind::Element, NodeKind::Else, start, end);
+                return true;
+            }
             _ => FrameKind::Style,
         };
         self.frames.push(Frame {
@@ -445,13 +476,7 @@ impl<'s> Parser<'s> {
             return false;
         };
         let path_start = self.pos + 2;
-        if !is_source_path(path) {
-            self.report(
-                path_start,
-                path_start + path.len(),
-                "invalid component path",
-            )
-            .help("write it from the site directory with `/`, using letters, digits, `-`, `_` and `.`, and end it with `.foil`");
+        if !self.check_path(path_start, path, "component", ".foil") {
             return false;
         }
         let valid = name.starts_with(|c: char| c.is_ascii_uppercase())
@@ -467,6 +492,93 @@ impl<'s> Parser<'s> {
             name,
         });
         true
+    }
+
+    /// Reads the rest of `@data name from "path"`.
+    fn data_directive(&mut self, line: &Line) -> bool {
+        self.set_leaf(line, "`@data`");
+        let [Some(name), Some("from"), Some(quoted), None] = self.words() else {
+            return self.data_form(line);
+        };
+        let path = quoted.strip_prefix('"').and_then(|p| p.strip_suffix('"'));
+        let Some(path) = path.filter(|_| is_value_name(name)) else {
+            return self.data_form(line);
+        };
+        if !self.check_path(self.end - 1 - path.len(), path, "data", ".toml") {
+            return false;
+        }
+        self.ast.data.push(Data {
+            span: span(line.content, self.end),
+            name,
+            path,
+        });
+        true
+    }
+
+    fn data_form(&mut self, line: &Line) -> bool {
+        self.report(
+            line.content,
+            self.end,
+            "expected `@data name from \"path\"`",
+        )
+        .help("for example `@data coffees from \"data/coffees.toml\"`");
+        false
+    }
+
+    /// Reads the rest of `@for item in list`.
+    fn for_directive(&mut self, line: &Line) -> bool {
+        match self.words() {
+            [Some(item), Some("in"), Some(list), None]
+                if is_value_name(item) && is_value_path(list) =>
+            {
+                self.block(line, NodeKind::For { item, list })
+            }
+            _ => {
+                self.report(line.content, self.end, "expected `@for name in list`")
+                    .help("for example `@for coffee in coffees`");
+                false
+            }
+        }
+    }
+
+    /// Reads the rest of `@if value`.
+    fn if_directive(&mut self, line: &Line) -> bool {
+        match self.words() {
+            [Some(condition), None, None, None] if is_value_path(condition) => {
+                self.block(line, NodeKind::If { condition })
+            }
+            _ => {
+                self.report(line.content, self.end, "expected `@if value`")
+                    .help("a condition is a single value, such as `@if coffee.sold_out`; use `@else` for the opposite");
+                false
+            }
+        }
+    }
+
+    /// Opens the block of a directive that fills its line.
+    fn block(&mut self, line: &Line, kind: NodeKind<'s>) -> bool {
+        if !self.check_depth(line, line.content, self.end) {
+            return false;
+        }
+        self.open(FrameKind::Element, kind, line.content, self.end);
+        true
+    }
+
+    /// The rest of the line as words, as many as any directive has and one
+    /// more. Runs of spaces count as one.
+    fn words(&self) -> [Option<&'s str>; 4] {
+        let rest = self.slice(self.pos, self.end);
+        let mut words = rest.split(' ').filter(|word| !word.is_empty());
+        std::array::from_fn(|_| words.next())
+    }
+
+    fn check_path(&mut self, start: usize, path: &str, what: &str, extension: &str) -> bool {
+        let ok = is_source_path(path, extension);
+        if !ok {
+            self.report(start, start + path.len(), format!("invalid {what} path"))
+                .help(format!("write it from the site directory with `/`, using letters, digits, `-`, `_` and `.`, and end it with `{extension}`"));
+        }
+        ok
     }
 
     /// `name: type` or `name: type = default`.
@@ -810,23 +922,14 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// Reads `{name}`.
+    /// Reads `{name}` or `{name.field}`.
     pub(crate) fn interpolation(&mut self) -> bool {
         let start = self.pos;
         self.pos += 1;
-        let name = self.take_while(is_value_byte);
-        if name.starts_with(|c: char| c.is_ascii_lowercase()) {
-            match self.peek() {
-                Some(b'}') => {
-                    self.pos += 1;
-                    return true;
-                }
-                Some(b'.') => {
-                    self.phase_2(start, self.pos, "data fields arrive later");
-                    return false;
-                }
-                _ => {}
-            }
+        let path = self.take_while(|b| is_value_byte(b) || b == b'.');
+        if is_value_path(path) && self.peek() == Some(b'}') {
+            self.pos += 1;
+            return true;
         }
         self.report(start, start + 1, "expected `{name}`")
             .help("for a literal brace, write `\\{`");
@@ -1111,10 +1214,20 @@ pub(crate) fn is_value_byte(b: u8) -> bool {
     matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_')
 }
 
-/// Whether `path` is a relative path to a `.foil` file that cannot lead out of
-/// the directory it is joined to, on any platform.
-fn is_source_path(path: &str) -> bool {
-    path.ends_with(".foil")
+/// Whether `name` can name a prop, data or an item.
+fn is_value_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase()) && name.bytes().all(is_value_byte)
+}
+
+/// Whether `path` is a name with any number of fields, such as `shop.coffees`.
+fn is_value_path(path: &str) -> bool {
+    path.split('.').all(is_value_name)
+}
+
+/// Whether `path` is a relative path with this extension that cannot lead out
+/// of the directory it is joined to, on any platform.
+fn is_source_path(path: &str, extension: &str) -> bool {
+    path.ends_with(extension)
         && path.split('/').all(|part| {
             !part.is_empty()
                 && !part.starts_with('.')

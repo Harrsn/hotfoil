@@ -95,7 +95,7 @@ fn errors_are_all_reported_and_keep_the_old_build() {
     let message = fails(&build(&dir, &[]));
     assert!(message.contains("index.foil:4:4: error: expected `{name}`"));
     assert!(message.contains("about.foil:1:1: error: unknown tag `mian`"));
-    assert!(message.contains("bytes.foil: error: source is not UTF-8 (at byte 6)"));
+    assert!(message.contains("bytes.foil: error: it is not UTF-8 (at byte 6)"));
     assert!(message.contains("two words.foil: error: page names can use only"));
     assert!(!message.contains('\u{1b}'), "terminal escapes are removed");
     let html = fs::read_to_string(dir.join("dist/index.html")).unwrap();
@@ -195,6 +195,32 @@ fn components_are_read_from_subdirectories() {
     let message = fails(&build(&dir, &[]));
     let line = "components/card.foil:1:1: error: cannot read `components/ui/box.foil`: ";
     assert!(message.contains(line), "{message}");
+}
+
+#[test]
+fn the_target_example_builds() {
+    let out = directory("target_example").join("dist");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let out = out.to_str().unwrap();
+    succeeds(&build(&root, &["examples/target-v1", "--out", out]));
+    let html = fs::read_to_string(Path::new(out).join("index.html")).unwrap();
+    assert_eq!(html.matches("<article").count(), 2);
+    assert_eq!(html.matches("<strong>Sold out</strong>").count(), 1);
+}
+
+#[test]
+fn problems_in_data_files_point_into_them() {
+    let dir = directory("data_problems");
+    fs::create_dir(dir.join("data")).unwrap();
+    let source = format!("@data xs from \"data/x.toml\"\n{}", page("x"));
+    fs::write(dir.join("index.foil"), &source).unwrap();
+    let message = fails(&build(&dir, &[]));
+    let line = "index.foil:1:1: error: cannot read `data/x.toml`: ";
+    assert!(message.contains(line), "{message}");
+
+    fs::write(dir.join("data/x.toml"), "a = 1\nb = \n").unwrap();
+    let message = fails(&build(&dir, &[]));
+    assert!(message.starts_with("data/x.toml:2:"), "{message}");
 }
 
 #[test]

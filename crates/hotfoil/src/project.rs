@@ -27,13 +27,13 @@ pub(crate) struct Page {
 }
 
 impl Project {
-    /// Compiles every `.foil` file directly in `root`, with the components they
-    /// use, and lists `public/`. The error is a report of every problem, ready
+    /// Compiles every `.foil` file directly in `root`, with the components and
+    /// data they use, and lists `public/`. The error is a report of every problem, ready
     /// to print. `root` has to be a real path, with no symlinks in it.
     ///
-    /// Adds the path of every component it looked for to `components`, found or
-    /// not, because each of them appearing or changing can change the result.
-    pub(crate) fn load(root: &Path, components: &mut Vec<PathBuf>) -> Result<Self, String> {
+    /// Adds the path of every other file it looked for to `used`, found or not,
+    /// because each of them appearing or changing can change the result.
+    pub(crate) fn load(root: &Path, used: &mut Vec<PathBuf>) -> Result<Self, String> {
         let mut problems = Vec::new();
         let mut sources = Vec::new();
         for name in page_names(root)? {
@@ -49,7 +49,7 @@ impl Project {
         for (name, source) in &sources {
             library.add_page(name, source);
         }
-        let pages = compile(root, library, components, &mut problems, MAX_DEPTH);
+        let pages = compile(root, library, used, &mut problems, MAX_DEPTH);
 
         let files = public_files(&root.join(PUBLIC)).unwrap_or_else(|error| {
             problems.push(format!("error: {error}"));
@@ -75,7 +75,7 @@ impl Project {
     }
 }
 
-/// Reads the components that `library` still needs, then those that they need,
+/// Reads the files that `library` still needs, then those that they need,
 /// and compiles the pages once there are none left.
 ///
 /// This is recursive because the library borrows the sources: each call keeps
@@ -84,7 +84,7 @@ impl Project {
 fn compile(
     root: &Path,
     library: Library<'_>,
-    components: &mut Vec<PathBuf>,
+    used: &mut Vec<PathBuf>,
     problems: &mut Vec<String>,
     levels_left: usize,
 ) -> Vec<Page> {
@@ -101,18 +101,18 @@ fn compile(
     }
     let read: Vec<_> = missing
         .into_iter()
-        .map(|path| (path, read_component(root, path)))
+        .map(|path| (path, read_used(root, path)))
         .collect();
-    components.extend(read.iter().map(|(path, _)| root.join(path)));
+    used.extend(read.iter().map(|(path, _)| root.join(path)));
     // From here on the library borrows from `read` as well.
     let mut library: Library<'_> = library;
     for (path, source) in &read {
         match source {
-            Ok(source) => library.add_component(path, source),
+            Ok(source) => library.add_file(path, source),
             Err(error) => library.add_unreadable(path, error.to_string()),
         }
     }
-    compile(root, library, components, problems, levels_left - 1)
+    compile(root, library, used, problems, levels_left - 1)
 }
 
 fn finish(library: Library<'_>, problems: &mut Vec<String>) -> Vec<Page> {
@@ -133,9 +133,9 @@ fn finish(library: Library<'_>, problems: &mut Vec<String>) -> Vec<Page> {
     pages
 }
 
-/// Reads a component. The parser allows no `..` in `path`, and this makes sure
+/// Reads a component or data file. The parser allows no `..` in `path`, and this makes sure
 /// that no symlink leads out of the site either.
-fn read_component(root: &Path, path: &str) -> io::Result<String> {
+fn read_used(root: &Path, path: &str) -> io::Result<String> {
     let file = root.join(path).canonicalize()?;
     if !file.starts_with(root) {
         return Err(io::Error::other(
@@ -205,7 +205,7 @@ fn read(path: &Path) -> io::Result<String> {
         let at = error.utf8_error().valid_up_to();
         io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("source is not UTF-8 (at byte {at})"),
+            format!("it is not UTF-8 (at byte {at})"),
         )
     })
 }

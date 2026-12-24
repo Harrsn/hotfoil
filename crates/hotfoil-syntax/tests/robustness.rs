@@ -76,7 +76,12 @@ fn truncated_sources() {
 
 #[test]
 fn mutated_sources() {
-    const PIECES: [&str; 37] = [
+    const PIECES: [&str; 42] = [
+        "{a.b}",
+        "@for a in b\n",
+        "@if a\n",
+        "@else\n",
+        "@data a from \"a.toml\"\n",
         "{a}",
         "@slot\n",
         "@props\n",
