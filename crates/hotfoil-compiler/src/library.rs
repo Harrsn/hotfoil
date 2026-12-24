@@ -2,11 +2,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hotfoil_syntax::{Ast, Prop, Span, parse};
+use hotfoil_syntax::{Ast, Prop, Span, closest, parse};
 
 use crate::Page;
 use crate::check;
 use crate::css::{Sheet, Suffix};
+use crate::data::{Data, DataFile};
 use crate::html;
 use crate::report::{Problem, Reporter};
 
@@ -15,6 +16,8 @@ use crate::report::{Problem, Reporter};
 pub struct Library<'s> {
     files: Vec<File<'s>>,
     index: HashMap<&'s str, usize>,
+    data: Vec<DataFile<'s>>,
+    data_index: HashMap<&'s str, usize>,
     unreadable: HashMap<&'s str, String>,
 }
 
@@ -40,10 +43,15 @@ pub(crate) struct File<'s> {
 /// if the file is missing, which has been reported.
 pub(crate) type Imports<'s> = HashMap<&'s str, Option<usize>>;
 
+/// What the names from `@data` stand for: a data file and a key in it, or
+/// `None` if there is no such thing, which has been reported.
+pub(crate) type DataNames<'s> = HashMap<&'s str, Option<usize>>;
+
 /// A file that has been checked.
 pub(crate) struct Checked<'s> {
     pub(crate) file: File<'s>,
     pub(crate) imports: Imports<'s>,
+    data_names: DataNames<'s>,
     /// The targets of `@use`, in source order.
     uses: Vec<usize>,
     pub(crate) sheet: Sheet<'s>,
@@ -53,7 +61,8 @@ pub(crate) struct Checked<'s> {
 
 /// A site without errors in any file.
 pub struct Site<'s> {
-    files: Vec<Checked<'s>>,
+    pub(crate) files: Vec<Checked<'s>>,
+    data: Vec<DataFile<'s>>,
 }
 
 impl<'s> Library<'s> {
@@ -63,13 +72,19 @@ impl<'s> Library<'s> {
         self.add(path, source, Role::Page);
     }
 
-    /// Adds a component that [`Library::missing`] asked for.
-    pub fn add_component(&mut self, path: &'s str, source: &'s str) {
-        self.add(path, source, Role::Component);
+    /// Adds a component or data file that [`Library::missing`] asked for.
+    pub fn add_file(&mut self, path: &'s str, source: &'s str) {
+        // The parser lets `@data` ask for nothing else, and `@use` not at all.
+        if path.ends_with(".toml") {
+            self.data_index.insert(path, self.data.len());
+            self.data.push(DataFile::new(path, source));
+        } else {
+            self.add(path, source, Role::Component);
+        }
     }
 
-    /// Records why a component could not be read. It is reported wherever the
-    /// component is used.
+    /// Records why a component or data file could not be read. It is reported
+    /// wherever the file is used.
     pub fn add_unreadable(&mut self, path: &'s str, reason: String) {
         self.unreadable.insert(path, reason);
     }
@@ -93,9 +108,15 @@ impl<'s> Library<'s> {
         let mut seen = HashSet::new();
         self.files
             .iter()
-            .flat_map(|file| &file.ast.uses)
-            .map(|import| import.path)
-            .filter(|path| !self.index.contains_key(path) && !self.unreadable.contains_key(path))
+            .flat_map(|file| {
+                let uses = file.ast.uses.iter().map(|import| import.path);
+                uses.chain(file.ast.data.iter().map(|data| data.path))
+            })
+            .filter(|path| {
+                !self.index.contains_key(path)
+                    && !self.data_index.contains_key(path)
+                    && !self.unreadable.contains_key(path)
+            })
             .filter(|path| seen.insert(*path))
             .collect()
     }
@@ -114,50 +135,65 @@ impl<'s> Library<'s> {
 
         let mut imports = Vec::with_capacity(self.files.len());
         let mut uses = Vec::with_capacity(self.files.len());
+        let mut data_names = Vec::with_capacity(self.files.len());
         for (file, report) in self.files.iter().zip(&mut reports) {
             let (names, targets) = self.resolve(file, report);
             imports.push(names);
             uses.push(targets);
+            data_names.push(self.resolve_data(file, report));
         }
         report_cycles(&uses, &self.files, &mut reports);
 
         let mut files = Vec::with_capacity(self.files.len());
         let mut sheets = Vec::with_capacity(self.files.len());
-        for ((file, names), report) in self.files.iter().zip(&imports).zip(&mut reports) {
-            check::file(file, names, &self.files, report);
+        let inputs = imports.iter().zip(&data_names);
+        for ((file, (names, data_names)), report) in self.files.iter().zip(inputs).zip(&mut reports)
+        {
+            let shapes = data_names
+                .iter()
+                .map(|(name, target)| (*name, target.and_then(|i| self.data[i].shapes.get(*name))))
+                .collect();
+            check::file(file, names, &shapes, &self.files, report);
             let suffix = match file.role {
                 Role::Page => Suffix::none(),
                 Role::Component => Suffix::for_path(file.path),
             };
             sheets.push((Sheet::new(&file.ast, &suffix, report), suffix));
         }
-        for ((file, imports), ((sheet, suffix), uses)) in self
+        for ((file, (imports, data_names)), ((sheet, suffix), uses)) in self
             .files
             .into_iter()
-            .zip(imports)
+            .zip(imports.into_iter().zip(data_names))
             .zip(sheets.into_iter().zip(uses))
         {
             files.push(Checked {
                 file,
                 imports,
+                data_names,
                 uses: uses.into_iter().map(|(target, _)| target).collect(),
                 sheet,
                 suffix,
             });
         }
-        let site = Site { files };
+        let data_reports: Vec<_> = self
+            .data
+            .iter_mut()
+            .map(|file| std::mem::take(&mut file.report))
+            .collect();
+        let site = Site {
+            files,
+            data: self.data,
+        };
         site.check_tokens(&mut reports);
 
-        let problems: Vec<_> = site
-            .files
-            .iter()
-            .zip(reports)
-            .flat_map(|(checked, report)| {
-                let file = &checked.file;
-                report
-                    .finish()
-                    .into_iter()
-                    .map(|d| Problem::new(file.path, file.source, d))
+        let sources = site.files.iter().map(|f| (f.file.path, f.file.source));
+        let data_sources = site.data.iter().map(|f| (f.path, f.source));
+        let problems: Vec<_> = sources
+            .chain(data_sources)
+            .zip(reports.into_iter().chain(data_reports))
+            .flat_map(|((path, source), report)| {
+                let found = report.finish().into_iter();
+                found.map(move |d| Problem::new(path, source, d))
             })
             .collect();
         if problems.is_empty() {
@@ -165,6 +201,45 @@ impl<'s> Library<'s> {
         } else {
             Err(problems)
         }
+    }
+
+    /// Looks up the data that a file uses.
+    fn resolve_data(&self, file: &File<'s>, report: &mut Reporter) -> DataNames<'s> {
+        let mut names = DataNames::new();
+        for data in &file.ast.data {
+            let target = self.data_index.get(data.path).copied();
+            let mut found = None;
+            if let Some(target) = target {
+                let source = &self.data[target];
+                if source.values.contains_key(data.name) {
+                    found = Some(target);
+                } else if source.parsed {
+                    let keys: Vec<_> = source.values.keys().map(AsRef::as_ref).collect();
+                    let report = report.report(
+                        data.span,
+                        format!("`{}` has no `{}` at its top level", data.path, data.name),
+                    );
+                    match closest(data.name, &keys) {
+                        Some(close) => report.help(format!("did you mean `{close}`?")),
+                        None => report.help(format!(
+                            "a list there starts each item with `[[{}]]`",
+                            data.name
+                        )),
+                    }
+                }
+            } else {
+                let reason = self.unreadable.get(data.path);
+                let reason = reason.map_or("it was not provided", String::as_str);
+                report.report(data.span, format!("cannot read `{}`: {reason}", data.path));
+            }
+            if names.insert(data.name, found).is_some() {
+                report.report(
+                    data.span,
+                    format!("`{}` is already the name of other data", data.name),
+                );
+            }
+        }
+        names
     }
 
     /// Looks up what a file uses.
@@ -240,17 +315,24 @@ fn report_cycles(uses: &[Vec<(usize, Span)>], files: &[File<'_>], reports: &mut 
 
 impl<'s> Site<'s> {
     /// Compiles each page, in the order they were added. A page fails only if
-    /// it is too large or too deep once its components are filled in, or if a
-    /// value turns out to make a `javascript:` URL.
+    /// it is too large or too deep once its components are filled in, if a
+    /// value turns out to make a `javascript:` URL, or if an item in a list
+    /// lacks something that the page needs.
     pub fn pages(&self) -> impl Iterator<Item = (&'s str, Result<Page, Vec<Problem>>)> {
         self.page_indices().map(|page| {
-            let html = html::page(&self.files, page, &self.used_by(page));
+            let html = html::page(self, page, &self.used_by(page));
             let result = html.map(|html| Page { html }).map_err(|failure| {
                 let file = &self.files[failure.file].file;
                 vec![Problem::new(file.path, file.source, failure.diagnostic)]
             });
             (self.files[page].file.path, result)
         })
+    }
+
+    /// The value that `name` has in a file because of `@data`.
+    pub(crate) fn data(&self, file: usize, name: &str) -> Option<&Data<'s>> {
+        let target = (*self.files[file].data_names.get(name)?)?;
+        self.data[target].values.get(name)
     }
 
     fn page_indices(&self) -> impl Iterator<Item = usize> {

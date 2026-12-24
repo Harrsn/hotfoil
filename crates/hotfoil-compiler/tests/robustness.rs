@@ -106,9 +106,11 @@ fn mutated_sources() {
     assert!(compiled > 1_000, "only {compiled} compiled");
 }
 
+type Files<const N: usize> = [(&'static str, &'static str); N];
+
 #[test]
 fn mutated_components() {
-    const FILES: [(&str, &str); 4] = [
+    const FILES: Files<4> = [
         (
             "input.foil",
             include_str!("fixtures/003-components/input.foil"),
@@ -146,11 +148,51 @@ fn mutated_components() {
         "[",
         "$brand",
     ];
+    mutate(FILES, &PIECES, 40_000);
+}
+
+#[test]
+fn mutated_data() {
+    const FILES: Files<3> = [
+        ("input.foil", include_str!("fixtures/004-data/input.foil")),
+        (
+            "data/shop.toml",
+            include_str!("fixtures/004-data/data/shop.toml"),
+        ),
+        (
+            "components/card.foil",
+            include_str!("fixtures/004-data/components/card.foil"),
+        ),
+    ];
+    const PIECES: [&str; 17] = [
+        "{coffee.name}",
+        "{tag}",
+        "coffee.",
+        ".tags",
+        "@if coffee\n",
+        "@else\n",
+        "@for x in coffees\n",
+        "\n",
+        "  ",
+        "\"",
+        "[",
+        "]",
+        "{}",
+        "= true\n",
+        "[[coffees]]\n",
+        "<script>",
+        "</title>",
+    ];
+    mutate(FILES, &PIECES, 40_000);
+}
+
+/// Compiles sites with one file damaged, and checks what still compiles.
+fn mutate<const N: usize>(files: Files<N>, pieces: &[&str], rounds: usize) {
     let mut random = Random(0xA076_1D64_78BD_642F);
     let mut compiled = 0;
-    for round in 0..40_000 {
-        let mut sources = FILES.map(|(_, source)| source.to_owned());
-        let changed = round % FILES.len();
+    for round in 0..rounds {
+        let mut sources = files.map(|(_, source)| source.to_owned());
+        let changed = round % files.len();
         let mut bytes = sources[changed].as_bytes().to_vec();
         for _ in 0..=random.below(2) {
             let at = random.below(bytes.len() + 1);
@@ -158,16 +200,16 @@ fn mutated_components() {
             if random.below(3) == 0 {
                 drop(bytes.drain(at..to));
             } else {
-                let piece = PIECES[random.below(PIECES.len())];
+                let piece = pieces[random.below(pieces.len())];
                 bytes.splice(at..at, piece.bytes());
             }
         }
         sources[changed] = String::from_utf8_lossy(&bytes).into_owned();
 
         let mut library = Library::default();
-        library.add_page(FILES[0].0, &sources[0]);
-        for (file, source) in FILES.iter().zip(&sources).skip(1) {
-            library.add_component(file.0, source);
+        library.add_page(files[0].0, &sources[0]);
+        for (file, source) in files.iter().zip(&sources).skip(1) {
+            library.add_file(file.0, source);
         }
         let Ok(site) = library.finish() else {
             continue;

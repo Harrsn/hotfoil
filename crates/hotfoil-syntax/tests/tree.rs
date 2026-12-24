@@ -45,6 +45,9 @@ fn write_node(ast: &Ast<'_>, node: &Node<'_>, depth: usize, out: &mut String) {
             line
         }
         NodeKind::Slot => "slot".into(),
+        NodeKind::For { item, list } => format!("for <{item}> <{list}>"),
+        NodeKind::If { condition } => format!("if <{condition}>"),
+        NodeKind::Else => "else".into(),
         NodeKind::Rule { prelude } => format!("rule <{prelude}>"),
         NodeKind::Declaration { property, value } => format!("decl <{property}> <{value}>"),
     };
@@ -157,8 +160,46 @@ p
 }
 
 #[test]
-fn hello_example() {
+fn examples() {
     valid(include_str!("../../../examples/hello/index.foil"));
+    let source = include_str!("../../../examples/target-v1/index.foil");
+    let ast = valid(source);
+    assert_eq!(ast.data.len(), 1);
+    assert_eq!(
+        (ast.data[0].name, ast.data[0].path),
+        ("coffees", "data/coffees.toml")
+    );
+}
+
+#[test]
+fn loops_and_conditions() {
+    let source = "\
+@for  a_1  in  shop.coffees.all
+  @if a_1.sold
+    p \"{a_1.name.first}\"
+
+  // still the same pair
+  @else
+    b
+@if x
+@else
+";
+    let ast = valid(source);
+    assert_eq!(
+        outline(&ast, ast.body()),
+        "\
+for <a_1> <shop.coffees.all>
+  if <a_1.sold>
+    p
+      text <$a_1.name.first$>
+  else
+    b
+if <x>
+else
+"
+    );
+    let line = ast.body().next().unwrap().span;
+    assert!(source[..line.end as usize].ends_with(" shop.coffees.all"));
 }
 
 #[test]

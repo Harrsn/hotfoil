@@ -1,0 +1,19 @@
+[shop]
+name = "Tom & <Jerry>"
+opened = 2019-05-04
+closed = false
+
+[shop.address]
+city = "Nitro"
+
+[[coffees]]
+name = "Kiosk"
+price = 4.50
+notes = "Cocoa, *not* {markup}."
+tags = ["filter", "light"]
+sold_out = false
+
+[[coffees]]
+name = "Low Tide"
+price = 1_200
+sold_out = true

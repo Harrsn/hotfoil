@@ -1,6 +1,6 @@
 # Benchmarks
 
-`cargo bench -p hotfoil-compiler` compiles one generated 10 KB page in memory, as plain elements and with a component for each section. The pages are built in `crates/hotfoil-compiler/benches/compile.rs`.
+`cargo bench -p hotfoil-compiler` compiles one generated 10 KB page in memory, as plain elements and with a component for each section, and then a small page that loops over 10 KB of data. The pages are built in `crates/hotfoil-compiler/benches/compile.rs`.
 
 `cargo bench -p hotfoil` measures the time from saving a page to the reload event arriving, through the real binary, file watcher and socket. It includes the 5 ms debounce.
 

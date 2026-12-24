@@ -62,7 +62,7 @@ A backslash escapes these characters in text: `\ " * [ ] { }` and the backtick. 
 
 ## Directives
 
-Directives appear only at the top level, in any order. `@slot` is the exception: it can be anywhere among the elements.
+Directives appear only at the top level, in any order. `@slot`, `@for`, `@if` and `@else` are the exception: they can be anywhere among the elements.
 
 ### `@page` (required in pages, once)
 
@@ -131,7 +131,7 @@ article.card data-featured={featured}
     p "Nothing here yet."
 ```
 
-A component can have `@use`, `@props`, `@style` and `@slot`. `@page` and `@theme` belong to pages, and `@props` and `@slot` to components.
+A component can have `@use`, `@data`, `@props`, `@style` and `@slot`. `@page` and `@theme` belong to pages, and `@props` and `@slot` to components.
 
 ### `@use`
 
@@ -160,15 +160,16 @@ The text and children go where the component has `@slot`. Names in them mean wha
 
 ### `@slot` (at most once)
 
-Marks where content goes. An indented block below it is used when a call has none.
+Marks where content goes. An indented block below it is used when a call has none. Content that turns out to be empty, such as a loop over nothing, still counts as content.
 
 ### Values
 
-`{name}` stands for a prop, in text, inline code, link URLs and attribute values. There are no spaces inside the braces. Values are escaped like any other text and never read as markup.
+`{name}` stands for a prop, data or the item of a loop, in text, inline code, link URLs and attribute values. `{name.field}` is a field of it, to any depth. There are no spaces inside the braces. Values are escaped like any other text and never read as markup.
 
 - A `bool` has no text. It can only be a whole attribute, as in `hidden={featured}`, which is written as a flag or left out.
-- A whole URL, as in `href={link}`, has to be a `url`. Any value can be part of one, as in `href="/coffee/{slug}"`.
-- To pass a prop on, its type has to match, except that a `string` also takes a `url` or `number`.
+- A list or table has no text either.
+- A whole URL, as in `href={link}`, has to be a `url`, or text from a data file. Any value can be part of one, as in `href="/coffee/{slug}"`.
+- To pass a prop on, its type has to match, except that a `string` also takes a `url` or `number`. Text from a data file can be passed as a `string` or a `url`. Lists and tables cannot be passed.
 
 ### Component styles
 
@@ -181,7 +182,56 @@ Every class that a component's `@style` names belongs to that component. The com
 
 ### Limits
 
-Once components are filled in, elements, calls and slots nest at most 256 deep, and a page is at most 64 MiB.
+Once components and loops are filled in, elements, calls, slots, loops and conditions nest at most 256 deep, and a page is at most 64 MiB.
+
+## Data
+
+```foil
+@data coffees from "data/coffees.toml"
+
+main
+  @for coffee in coffees
+    h2 "{coffee.name}"
+    @if coffee.notes
+      p "{coffee.notes}"
+    @else
+      p "No notes yet."
+```
+
+```toml
+[[coffees]]
+name = "Kiosk"
+notes = "Cocoa, orange peel, toast."
+
+[[coffees]]
+name = "Low Tide"
+```
+
+### `@data`
+
+`@data name from "path"` takes the top-level key `name` from a [TOML](https://toml.io) file of at most 4 MiB. The path follows the same rules as in `@use`, but ends with `.toml`. It is an error if the file has no such key.
+
+- Text, dates and times are written as they are in the file, and never read as markup.
+- Numbers are written as they are in the file, without `_` and a leading `+`. Hexadecimal, octal, binary, exponents, `inf` and `nan` are errors.
+- A key can be used as a field if it matches `[a-z][a-z0-9_]*`.
+
+### `@for`
+
+`@for item in list` repeats its block for each item. `list` is a name or a field.
+
+`item` is a new name inside the block. No two values that can be used in the same place have the same name.
+
+### `@if` and `@else`
+
+`@if value` shows its block if there is something: anything but `false`, empty text, an empty list, or a field that is missing. `0` is something. There are no operators.
+
+`@else` comes right after the block of an `@if`, with the same indentation, and shows its block in the other case.
+
+### Missing fields
+
+A field that no item in a list has is an error everywhere, because it is probably a typo.
+
+If only some items have it, `@if` and `@for` treat it as empty where it is missing. Writing it out or passing it on is an error there, unless that is inside an `@if` that rules it out.
 
 ## Output
 
@@ -195,19 +245,20 @@ Phase 1 output is fully determined, and the golden files in `crates/hotfoil-comp
 
 ## Grammar
 
-The insides of `@use` and `@props` are described above.
+The rest of the line after `@use`, `@data`, `@for` and `@if`, and the inside of `@props`, are described above.
 
 ```ebnf
 file       = { line } ;
 line       = INDENT ( comment | directive | element | call | text ) NEWLINE ;
 comment    = "//" { any } ;
-directive  = "@" ( "page" | "theme" | "style" | "use" | "props" | "slot" ) ;       (* body is its indented block *)
+directive  = "@" ( "page" | "theme" | "style" | "use" | "props" | "slot" | "data" | "for" | "if" | "else" ) ;       (* body is its indented block *)
 element    = head { SP attr } [ SP text ] ;
 head       = tag { shorthand } | shorthand { shorthand } ;
 shorthand  = "." name | "#" name ;
 call       = upper { letter | digit } { SP attr } [ SP text ] ;
 attr       = attr-name [ "=" ( bare | value | string ) ] ;
-value      = "{" lower { lower | digit | "_" } "}" ;
+value      = "{" name { "." name } "}" ;
+name       = lower { lower | digit | "_" } ;
 text       = string ;
 tag        = lower { lower | digit | "-" } ;
 name       = ( letter | "_" | "-" ) { letter | digit | "_" | "-" } ;
@@ -216,4 +267,4 @@ attr-name  = ( letter | "_" ) { letter | digit | "_" | "-" | ":" } ;
 
 ## Phase 2 preview
 
-`@data`, `@for`, `@if`, `@else`, data fields such as `{coffee.name}`, `"""` block strings and Markdown content. See [`examples/target-v1`](../examples/target-v1).
+`"""` block strings and Markdown content.

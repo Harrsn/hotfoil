@@ -1,0 +1,20 @@
+@page
+  title: Data
+
+@data shop from "data/shop.toml"
+@data coffees from "data/shop.toml"
+@use "components/card.foil" as Card
+
+h1 "{shop.name} & {shop.address.city}"
+@for coffee in coffees
+  Card title={coffee.name} price={coffee.price} sold_out={coffee.sold_out}
+    @if coffee.notes
+      p "*{coffee.notes}*"
+    @else
+      p "No notes."
+    @for tag in coffee.tags
+      span "{tag} from {shop.name}"
+@if shop.closed
+  p "Closed"
+@else
+  p "Open since {shop.opened}"

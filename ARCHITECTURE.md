@@ -31,8 +31,8 @@ Later crates are created when their phase starts. Dependencies point one way: `h
 ## Compiler
 
 1. **Parse.** A hand-written, single-pass lexer and recursive-descent parser. AST nodes live in one `Vec`, refer to each other by `u32` index and borrow their text from the source. Nothing is copied until output.
-2. **Resolve and check.** The caller reads files and adds them to a `Library`, which says what is still missing. Then each file is checked once, however many pages use it: elements, attributes, props, component calls and theme tokens. Its CSS is finished here too. Data and the dependency graph come later in Phase 2.
-3. **Lower.** Fill in components, with their props and slots. Subtrees with no dynamic parts fold into a single string, so a loop body is mostly `memcpy`.
+2. **Resolve and check.** The caller reads files and adds them to a `Library`, which says what is still missing. Then each file is checked once, however many pages use it: elements, attributes, props, component calls and theme tokens. Fields are checked against everything the data files have. Its CSS is finished here too. The dependency graph comes later in Phase 2.
+3. **Lower.** Fill in components, loops and conditions. Subtrees with no dynamic parts fold into a single string, so a loop body is mostly `memcpy`.
 4. **Emit.** Append to one preallocated buffer. Escaping happens here and only here, by context: text, attribute, URL or CSS.
 
 Lowering and emitting are one walk over checked files, which fills in components as it goes. There is no intermediate representation until something needs one.

@@ -4,6 +4,9 @@ use hotfoil_syntax::{
     Attr, Call, Children, Element, Node, NodeKind, Part, PropType, Span, Str, closest, is_element,
 };
 
+use std::collections::HashMap;
+
+use crate::data::{Kinds, Shape};
 use crate::library::{File, Imports, Role};
 use crate::report::Reporter;
 
@@ -29,25 +32,61 @@ pub(crate) fn is_url_attribute(name: &str) -> bool {
 pub(crate) fn file<'s>(
     file: &File<'s>,
     imports: &Imports<'s>,
+    data: &Shapes<'_, 's>,
     files: &[File<'s>],
     report: &mut Reporter,
 ) {
     let mut checker = Checker {
         file,
         imports,
+        data,
         files,
         report,
+        items: Vec::new(),
     };
     checker.role();
+    checker.data_names();
     checker.props();
     checker.nodes(file.ast.body());
+}
+
+/// The shapes of the names from `@data`, or `None` if something is wrong with
+/// them, which has been reported.
+pub(crate) type Shapes<'a, 's> = HashMap<&'s str, Option<&'a Shape<'s>>>;
+
+/// What is known about a value.
+#[derive(Clone, Copy)]
+enum Known<'a, 's> {
+    Prop(PropType),
+    Data(&'a Shape<'s>),
+}
+
+impl Known<'_, '_> {
+    fn kinds(self) -> Kinds {
+        match self {
+            Self::Prop(kind) => kinds(kind),
+            Self::Data(shape) => shape.kinds,
+        }
+    }
+}
+
+const fn kinds(kind: PropType) -> Kinds {
+    match kind {
+        PropType::String => Kinds::STRING,
+        PropType::Url => Kinds::URL,
+        PropType::Number => Kinds::NUMBER,
+        PropType::Bool => Kinds::BOOL,
+    }
 }
 
 struct Checker<'a, 's> {
     file: &'a File<'s>,
     imports: &'a Imports<'s>,
+    data: &'a Shapes<'a, 's>,
     files: &'a [File<'s>],
     report: &'a mut Reporter,
+    /// The names from each `@for` around the current node, innermost last.
+    items: Vec<(&'s str, Option<&'a Shape<'s>>)>,
 }
 
 impl<'a, 's> Checker<'a, 's> {
@@ -80,6 +119,21 @@ impl<'a, 's> Checker<'a, 's> {
                 }
             }
         }
+    }
+
+    fn data_names(&mut self) {
+        for data in &self.file.ast.data {
+            if self.file.props().iter().any(|prop| prop.name == data.name) {
+                self.name_taken(data.name, data.span);
+            }
+        }
+    }
+
+    fn name_taken(&mut self, name: &str, span: Span) {
+        self.report.report(
+            span,
+            format!("`{name}` is already the name of another value"),
+        );
     }
 
     fn props(&mut self) {
@@ -121,10 +175,41 @@ impl<'a, 's> Checker<'a, 's> {
                     continue;
                 }
                 NodeKind::Link { url } => self.url(*url, node.span),
+                NodeKind::For { item, list } => {
+                    self.repeat(node, item, list);
+                    continue;
+                }
+                NodeKind::If { condition } => {
+                    // Every kind of value can be empty or missing.
+                    self.lookup(condition, end_of(node.span, condition));
+                }
                 _ => {}
             }
             self.nodes(self.file.ast.children(node));
         }
+    }
+
+    fn repeat(&mut self, node: &'a Node<'s>, item: &'s str, list: &'s str) {
+        let taken = self.items.iter().any(|(name, _)| *name == item)
+            || self.data.contains_key(item)
+            || self.file.props().iter().any(|prop| prop.name == item);
+        if taken {
+            self.name_taken(item, node.span);
+        }
+        let at = end_of(node.span, list);
+        let known = self.lookup(list, at);
+        if let Some(known) = known.filter(|k| !k.kinds().overlaps(Kinds::LIST)) {
+            let name = known.kinds().name();
+            self.report
+                .report(at, format!("`{list}` is a {name}, but `@for` takes a list"));
+        }
+        let shape = match known {
+            Some(Known::Data(shape)) => shape.items.as_deref(),
+            _ => None,
+        };
+        self.items.push((item, shape));
+        self.nodes(self.file.ast.children(node));
+        self.items.pop();
     }
 
     fn element(&mut self, node: &'a Node<'s>, element: &Element<'s>) {
@@ -146,9 +231,13 @@ impl<'a, 's> Checker<'a, 's> {
             if is_url_attribute(attr.name) {
                 self.url(value, attr.span);
             } else if let Some((name, span)) = value.single_value() {
-                // Any type will do: a bool decides whether the attribute is
-                // there, and the others are written out.
-                self.lookup(name, span);
+                // A bool decides whether the attribute is there, and anything
+                // else is written out.
+                if let Some(known) = self.lookup(name, span)
+                    && !known.kinds().overlaps(Kinds::TEXT.or(Kinds::BOOL))
+                {
+                    self.no_text(name, known, span);
+                }
             } else {
                 self.text(value);
             }
@@ -162,14 +251,30 @@ impl<'a, 's> Checker<'a, 's> {
         }
         for part in text.parts() {
             if let Part::Value(name, span) = part
-                && self.lookup(name, span) == Some(PropType::Bool)
+                && let Some(known) = self.lookup(name, span)
+                && !known.kinds().overlaps(Kinds::TEXT)
             {
-                self.report
-                    .report(span, format!("`{name}` is a bool, which has no text"))
-                    .help(format!(
-                        "use it as a whole attribute, such as `hidden={{{name}}}`"
-                    ));
+                self.no_text(name, known, span);
             }
+        }
+    }
+
+    fn no_text(&mut self, name: &str, known: Known<'a, 's>, span: Span) {
+        let kinds = known.kinds();
+        let message = format!("`{name}` is a {}, which has no text", kinds.name());
+        let report = self.report.report(span, message);
+        if kinds.overlaps(Kinds::BOOL) {
+            report.help(format!(
+                "use it as a whole attribute, such as `hidden={{{name}}}`, or in `@if {name}`"
+            ));
+        } else if kinds.overlaps(Kinds::LIST) {
+            report.help(format!("go through it with `@for item in {name}`"));
+        } else if let Known::Data(shape) = known
+            && let Some(field) = shape.fields.keys().next()
+        {
+            report.help(format!(
+                "use one of its fields, such as `{{{name}.{field}}}`"
+            ));
         }
     }
 
@@ -177,14 +282,15 @@ impl<'a, 's> Checker<'a, 's> {
     /// again when they are filled in.
     fn url(&mut self, url: Str<'s>, span: Span) {
         if let Some((name, at)) = url.single_value() {
-            let kind = self.lookup(name, at);
-            if let Some(kind) = kind.filter(|kind| *kind != PropType::Url) {
-                self.report
-                    .report(
-                        at,
-                        format!("`{name}` is a {}, but this takes a url", kind.name()),
-                    )
-                    .help(format!("declare it as `{name}: url`"));
+            let known = self.lookup(name, at);
+            if let Some(known) = known.filter(|k| !k.kinds().overlaps(Kinds::URL)) {
+                let kind = known.kinds().name();
+                let report = self
+                    .report
+                    .report(at, format!("`{name}` is a {kind}, but this takes a url"));
+                if matches!(known, Known::Prop(_)) {
+                    report.help(format!("declare it as `{name}: url`"));
+                }
             }
             return;
         }
@@ -195,23 +301,77 @@ impl<'a, 's> Checker<'a, 's> {
         }
     }
 
-    /// The type of `{name}`, or `None` after reporting that there is no such
-    /// value.
-    fn lookup(&mut self, name: &str, span: Span) -> Option<PropType> {
+    /// What is known about the value at `path`, or `None` if nothing is. If it
+    /// cannot exist, that has been reported.
+    fn lookup(&mut self, path: &str, span: Span) -> Option<Known<'a, 's>> {
+        let (name, fields) = match path.split_once('.') {
+            Some((name, fields)) => (name, Some(fields)),
+            None => (path, None),
+        };
+        let mut known = self.lookup_name(name, span)?;
+        // The part of the path that `known` is about.
+        let mut end = name.len();
+        for field in fields.into_iter().flat_map(|fields| fields.split('.')) {
+            let parent = &path[..end];
+            end += 1 + field.len();
+            let kinds = known.kinds();
+            if !kinds.overlaps(Kinds::TABLE) {
+                self.report.report(
+                    span,
+                    format!("`{parent}` is a {}, so it has no fields", kinds.name()),
+                );
+                return None;
+            }
+            let Known::Data(shape) = known else {
+                return None;
+            };
+            let Some(inner) = shape.fields.get(field) else {
+                let names: Vec<_> = shape.fields.keys().map(AsRef::as_ref).collect();
+                let report = self
+                    .report
+                    .report(span, format!("`{parent}` has no field `{field}`"));
+                if let Some(close) = closest(field, &names) {
+                    report.help(format!("did you mean `{close}`?"));
+                } else if !names.is_empty() {
+                    // Enough to recognize the data, however much there is.
+                    let shown = &names[..names.len().min(10)];
+                    report.help(format!("it has `{}`", shown.join("`, `")));
+                }
+                return None;
+            };
+            known = Known::Data(inner);
+        }
+        Some(known)
+    }
+
+    fn lookup_name(&mut self, name: &str, span: Span) -> Option<Known<'a, 's>> {
+        if let Some((_, shape)) = self.items.iter().rev().find(|(item, _)| *item == name) {
+            return shape.map(Known::Data);
+        }
         let props = self.file.props();
         if let Some(prop) = props.iter().find(|prop| prop.name == name) {
-            return Some(prop.kind);
+            return Some(Known::Prop(prop.kind));
         }
-        if self.file.role == Role::Page {
-            self.report
-                .report(span, format!("unknown value `{name}`"))
-                .help("only components have values; for a literal brace, write `\\{`");
-        } else if self.file.parsed {
-            let names: Vec<_> = props.iter().map(|prop| prop.name).collect();
+        if let Some(shape) = self.data.get(name) {
+            return shape.map(Known::Data);
+        }
+        if self.file.parsed {
+            let names: Vec<_> = self
+                .items
+                .iter()
+                .map(|(item, _)| *item)
+                .chain(props.iter().map(|prop| prop.name))
+                .chain(self.data.keys().copied())
+                .collect();
             let report = self.report.report(span, format!("unknown value `{name}`"));
             match closest(name, &names) {
                 Some(close) => report.help(format!("did you mean `{close}`?")),
-                None => report.help("declare it in `@props`"),
+                None if self.file.role == Role::Page => {
+                    report.help(
+                        "values come from `@data` and `@for`; for a literal brace, write `\\{`",
+                    );
+                }
+                None => report.help("values come from `@props`, `@data` and `@for`; for a literal brace, write `\\{`"),
             }
         }
         None
@@ -295,8 +455,12 @@ impl<'a, 's> Checker<'a, 's> {
             let Some(have) = self.lookup(from, span) else {
                 return;
             };
-            let fits = have == want || (want == PropType::String && have != PropType::Bool);
-            if !fits {
+            let have = have.kinds();
+            let takes = match want {
+                PropType::String => Kinds::TEXT,
+                _ => kinds(want),
+            };
+            if !have.overlaps(takes) {
                 self.report.report(
                     span,
                     format!(
@@ -329,6 +493,11 @@ impl<'a, 's> Checker<'a, 's> {
     }
 }
 
+/// The position of `text`, which ends where `span` does.
+fn end_of(span: Span, text: &str) -> Span {
+    Span::new(span.end - text.len() as u32, span.end)
+}
+
 /// Why `tag` is reserved, if it is.
 fn reserved(tag: &str) -> Option<&'static str> {
     match tag {
@@ -359,7 +528,7 @@ pub(crate) fn as_bool(value: Str<'_>) -> Option<bool> {
     }
 }
 
-fn is_number(text: &str) -> bool {
+pub(crate) fn is_number(text: &str) -> bool {
     let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     let text = text.strip_prefix('-').unwrap_or(text);
     match text.split_once('.') {

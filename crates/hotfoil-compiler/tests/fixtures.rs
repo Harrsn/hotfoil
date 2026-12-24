@@ -48,7 +48,7 @@ fn compile_site(directory: &Path) -> Result<String, Vec<Problem>> {
         let (page, components) = sources.split_first().unwrap();
         library.add_page(&page.0, &page.1);
         for (path, source) in components {
-            library.add_component(path, source);
+            library.add_file(path, source);
         }
         let missing: Vec<_> = library.missing().into_iter().map(str::to_owned).collect();
         if missing.is_empty() {

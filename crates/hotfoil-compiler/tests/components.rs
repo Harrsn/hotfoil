@@ -10,7 +10,7 @@ fn compile(files: &[(&str, &str)]) -> Result<String, Vec<Problem>> {
     let mut library = Library::default();
     library.add_page(files[0].0, files[0].1);
     for (path, source) in &files[1..] {
-        library.add_component(path, source);
+        library.add_file(path, source);
     }
     let site = library.finish()?;
     let (path, page) = site.pages().next().unwrap();
@@ -227,7 +227,7 @@ fn problems_with_calls() {
         ),
         (
             "C title=\"{x}\"",
-            "1:10: unknown value `x` | only components have values; for a literal brace, write `\\{`",
+            "1:10: unknown value `x` | values come from `@data` and `@for`; for a literal brace, write `\\{`",
         ),
     ] {
         assert_eq!(problems(call, component), [format!("page.foil:{expected}")]);
@@ -268,15 +268,15 @@ fn problems_with_values() {
         ),
         (
             "p \"{other}\"",
-            "5:4: unknown value `other` | declare it in `@props`",
+            "5:4: unknown value `other` | values come from `@props`, `@data` and `@for`; for a literal brace, write `\\{`",
         ),
         (
             "p \"{on}\"",
-            "5:4: `on` is a bool, which has no text | use it as a whole attribute, such as `hidden={on}`",
+            "5:4: `on` is a bool, which has no text | use it as a whole attribute, such as `hidden={on}`, or in `@if on`",
         ),
         (
             "p class=\"a {on}\"",
-            "5:12: `on` is a bool, which has no text | use it as a whole attribute, such as `hidden={on}`",
+            "5:12: `on` is a bool, which has no text | use it as a whole attribute, such as `hidden={on}`, or in `@if on`",
         ),
         (
             "a href={title}",
@@ -399,7 +399,7 @@ fn problems_with_uses() {
     library.add_page("b.foil", "@page\n  title: x");
     assert_eq!(library.missing(), ["c.foil", "x.foil"]);
     library.add_unreadable("c.foil", "it is on fire".into());
-    library.add_component("x.foil", "p");
+    library.add_file("x.foil", "p");
     assert_eq!(library.missing(), [""; 0]);
     let found: Vec<_> = library
         .finish()
@@ -531,7 +531,7 @@ fn expansion_is_bounded() {
         compile(&files).map_err(|problems| problems[0].diagnostic.message.clone())
     };
     let size = format!(
-        "the page is larger than {} MiB once components are filled in",
+        "the page is larger than {} MiB once components and loops are filled in",
         MAX_PAGE_BYTES >> 20
     );
     // Twice as many calls at each level, with output and without any.
@@ -553,7 +553,7 @@ fn expansion_is_bounded() {
     let sources = chain(200, &|_| "b\n  N".into(), "p");
     assert_eq!(
         run("N", &sources),
-        Err("elements nest more than 256 deep once components are filled in".into())
+        Err("elements nest more than 256 deep once components and loops are filled in".into())
     );
     let sources = chain(20_000, &|_| "N".into(), "p");
     assert!(run("N", &sources).is_err());

@@ -254,8 +254,12 @@ fn text() {
             "1:4: expected `{name}` | for a literal brace, write `\\{`".into(),
         ),
         (
-            r#"p "{a.b}""#,
-            "1:4: data fields arrive later in Phase 2".into(),
+            r#"p "{a.}""#,
+            "1:4: expected `{name}` | for a literal brace, write `\\{`".into(),
+        ),
+        (
+            r#"p "{a.B}""#,
+            "1:4: expected `{name}` | for a literal brace, write `\\{`".into(),
         ),
         (
             r#"p "x}""#,
@@ -302,7 +306,7 @@ fn directives() {
         ),
         (
             "@media",
-            "1:1: unknown directive `@media` | the directives are `@page`, `@theme`, `@style`, `@use`, `@props` and `@slot`",
+            "1:1: unknown directive `@media` | the directives are `@data`, `@else`, `@for`, `@if`, `@page`, `@props`, `@slot`, `@style`, `@theme`, `@use`",
         ),
         (
             "main\n  @style\n    a\n      b: c",
@@ -317,17 +321,7 @@ fn directives() {
             "@theme\n@theme\n  a: b",
             "2:1: a file can have only one `@theme`",
         ),
-        (
-            "main\n  @for a in b\n    p \"{\"",
-            "2:3: `@for` arrives in Phase 2",
-        ),
     ]);
-    for name in ["data", "else", "for", "if"] {
-        assert_eq!(
-            problems(&format!("@{name} x")),
-            [format!("1:1: `@{name}` arrives in Phase 2")]
-        );
-    }
 }
 
 #[test]
@@ -418,6 +412,87 @@ fn props() {
             "3:1: a `@props` entry cannot have an indented block",
         ),
         ("@props\n@props", "2:1: a file can have only one `@props`"),
+    ]);
+}
+
+#[test]
+fn data() {
+    let form = "expected `@data name from \"path\"` | for example `@data coffees from \"data/coffees.toml\"`";
+    for source in [
+        "@data",
+        "@data x",
+        "@data x \"x.toml\"",
+        "@data x from x.toml",
+        "@data x from \"x.toml",
+        "@data x from \"x.toml\" y",
+        "@data X from \"x.toml\"",
+        "@data a.b from \"x.toml\"",
+    ] {
+        assert_eq!(problems(source), [format!("1:1: {form}")], "{source}");
+    }
+    let path = "write it from the site directory with `/`, using letters, digits, `-`, `_` and `.`, and end it with `.toml`";
+    for bad in ["", "x.json", "../x.toml", "/x.toml", "a//x.toml"] {
+        assert_eq!(
+            problems(&format!("@data x from \"{bad}\"")),
+            [format!("1:15: invalid data path | {path}")]
+        );
+    }
+    check(&[
+        (
+            "@data x from \"x.toml\"\n  p",
+            "2:1: `@data` cannot have an indented block",
+        ),
+        (
+            "p\n  @data x from \"x.toml\"",
+            "2:3: `@data` is allowed only at the top level",
+        ),
+    ]);
+}
+
+#[test]
+fn loops_and_conditions() {
+    for bad in [
+        "",
+        " x",
+        " x in",
+        " x of y",
+        " x in y z",
+        " X in y",
+        " a.b in y",
+        " x in {y}",
+        " x in y.",
+    ] {
+        assert_eq!(
+            problems(&format!("p\n  @for{bad}")),
+            ["2:3: expected `@for name in list` | for example `@for coffee in coffees`"],
+            "{bad}"
+        );
+    }
+    for bad in ["", " not x", " !x", " x == y", " {x}", " X", " x..y"] {
+        assert_eq!(
+            problems(&format!("@if{bad}\n  p")),
+            [
+                "1:1: expected `@if value` | a condition is a single value, such as `@if coffee.sold_out`; use `@else` for the opposite"
+            ],
+            "{bad}"
+        );
+    }
+    let place = "`@else` has to come right after an `@if` block | give it the same indentation as the `@if`";
+    check(&[
+        ("@else", &format!("1:1: {place}")),
+        ("@if x\n  p\np\n@else", &format!("4:1: {place}")),
+        ("@if x\n  @else", &format!("2:3: {place}")),
+        ("@if x\n@else\n@else", &format!("3:1: {place}")),
+        ("@for x in y\n@else", &format!("2:1: {place}")),
+        (
+            "@if x\n@else y",
+            "2:6: nothing can follow `@else` on its line",
+        ),
+        // The `@else` is fine once the `@if` is.
+        (
+            "@if !x\n  p\n@else\n  p",
+            "1:1: expected `@if value` | a condition is a single value, such as `@if coffee.sold_out`; use `@else` for the opposite",
+        ),
     ]);
 }
 
@@ -545,6 +620,12 @@ fn limits() {
     assert_eq!(problems(&nested(MAX_DEPTH, "b")), [""; 0]);
     assert_eq!(
         problems(&nested(MAX_DEPTH + 9, "b")),
+        ["257:513: elements can nest at most 256 deep"]
+    );
+
+    let ifs = nested(MAX_DEPTH + 1, "@if a");
+    assert_eq!(
+        problems(&ifs),
         ["257:513: elements can nest at most 256 deep"]
     );
 

@@ -1,18 +1,19 @@
 //! Writing a page. Every file has been checked, so all that can go wrong is
-//! what only shows once components are filled in.
+//! what only shows once components and loops are filled in.
 
 use std::borrow::Cow;
 
 use hotfoil_syntax::{
-    Attr, Call, Children, Diagnostic, Element, MAX_DEPTH, Node, NodeKind, Part, Span, Str,
+    Attr, Call, Children, Diagnostic, Element, MAX_DEPTH, Node, NodeKind, Part, PropType, Span, Str,
 };
 
 use crate::MAX_PAGE_BYTES;
-use crate::check::{VOID, as_bool, is_javascript, is_url_attribute};
-use crate::library::Checked;
+use crate::check::{VOID, as_bool, is_javascript, is_number, is_url_attribute};
+use crate::data::{Data, Kinds};
+use crate::library::{Checked, Site};
 
-/// What a call costs against [`MAX_PAGE_BYTES`], even if it writes nothing.
-const CALL_COST: usize = 64;
+/// What a call or one turn of a loop costs against [`MAX_PAGE_BYTES`], even if it writes nothing.
+const STEP_COST: usize = 64;
 
 /// Why a page could not be written.
 pub(crate) struct Failure {
@@ -22,14 +23,11 @@ pub(crate) struct Failure {
 }
 
 /// Writes the page at index `page`, which needs the styles of `components`.
-pub(crate) fn page(
-    files: &[Checked<'_>],
-    page: usize,
-    components: &[usize],
-) -> Result<String, Failure> {
-    let source = files[page].file.source.len();
+pub(crate) fn page(site: &Site<'_>, page: usize, components: &[usize]) -> Result<String, Failure> {
+    let source = site.files[page].file.source.len();
     let mut writer = Writer {
-        files,
+        site,
+        files: &site.files,
         // Tags and escapes add to the source, indentation is dropped.
         out: String::with_capacity(source + source / 2 + 256),
         depth: 0,
@@ -44,6 +42,7 @@ pub(crate) fn page(
 }
 
 struct Writer<'a, 's> {
+    site: &'a Site<'s>,
     files: &'a [Checked<'s>],
     out: String,
     /// How many elements, calls and slots enclose the current node.
@@ -56,27 +55,63 @@ struct Writer<'a, 's> {
 /// What the names in a file mean while it is being written.
 struct Scope<'x, 's> {
     file: usize,
-    values: Vec<(&'s str, Value<'x>)>,
+    values: &'x [(&'s str, Value<'x, 's>)],
+    /// Inside `@for`, where in which list this is.
+    item: Option<Item<'s>>,
+    /// The scope around an `@for`, in the same file.
+    outer: Option<&'x Scope<'x, 's>>,
     /// What goes into `@slot`: the children of a call, and their own scope.
     content: Option<(&'x Node<'s>, &'x Scope<'x, 's>)>,
 }
 
-#[derive(Clone)]
-enum Value<'x> {
-    Text(Cow<'x, str>),
-    Bool(bool),
+#[derive(Clone, Copy)]
+struct Item<'s> {
+    list: &'s str,
+    /// Counted from one, for people.
+    number: usize,
 }
 
-impl<'x> Scope<'x, '_> {
-    fn text(&self, name: &str) -> &str {
-        match self.value(name) {
-            Some(Value::Text(text)) => text,
-            _ => "",
+/// The value of a name.
+enum Value<'x, 's> {
+    Text(Cow<'x, str>),
+    Bool(bool),
+    Data(&'x Data<'s>),
+}
+
+/// The value at a path.
+#[derive(Clone, Copy)]
+enum Found<'v, 's> {
+    /// Text, and whether it is a number.
+    Text(&'v str, bool),
+    Bool(bool),
+    List(&'v [Data<'s>]),
+    Table,
+    /// The path is fine, but this item does not have it.
+    Missing,
+}
+
+impl<'v, 's> From<&'v Data<'s>> for Found<'v, 's> {
+    fn from(data: &'v Data<'s>) -> Self {
+        match data {
+            Data::Text(text) => Self::Text(text, false),
+            Data::Number(text) => Self::Text(text, true),
+            Data::Bool(on) => Self::Bool(*on),
+            Data::List(items) => Self::List(items),
+            Data::Table(_) => Self::Table,
         }
     }
+}
 
-    fn value(&self, name: &str) -> Option<&Value<'x>> {
-        self.values.iter().find(|v| v.0 == name).map(|v| &v.1)
+impl Found<'_, '_> {
+    /// Whether there is something to show.
+    fn is_there(self) -> bool {
+        match self {
+            Self::Text(text, _) => !text.is_empty(),
+            Self::Bool(on) => on,
+            Self::List(items) => !items.is_empty(),
+            Self::Table => true,
+            Self::Missing => false,
+        }
     }
 }
 
@@ -118,7 +153,9 @@ impl<'a, 's> Writer<'a, 's> {
         self.out.push_str("</head><body>");
         let scope = Scope {
             file: page,
-            values: Vec::new(),
+            values: &[],
+            item: None,
+            outer: None,
             content: None,
         };
         self.nodes(ast.body(), &scope);
@@ -139,7 +176,9 @@ impl<'a, 's> Writer<'a, 's> {
             self.fail(
                 scope,
                 span,
-                format!("the page is larger than {limit} MiB once components are filled in"),
+                format!(
+                    "the page is larger than {limit} MiB once components and loops are filled in"
+                ),
             );
         }
     }
@@ -147,6 +186,9 @@ impl<'a, 's> Writer<'a, 's> {
     /// Recursion is bounded by `depth`, which counts across files.
     fn nodes(&mut self, nodes: Children<'_, 's>, scope: &Scope<'_, 's>) {
         let ast = &self.files[scope.file].file.ast;
+        // Whether the last `@if` was false. The parser allows an `@else` only
+        // right after one.
+        let mut skipped = false;
         for node in nodes {
             self.check_size(scope, node.span);
             if self.failure.is_some() {
@@ -166,6 +208,24 @@ impl<'a, 's> Writer<'a, 's> {
                     }
                     None => writer.nodes(ast.children(node), scope),
                 }),
+                NodeKind::For { item, list } => self.nested(node, scope, |writer| {
+                    writer.repeat(node, item, list, scope);
+                }),
+                NodeKind::If { condition } => {
+                    skipped = !self.find(condition, scope).is_there();
+                    if !skipped {
+                        self.nested(node, scope, |writer| {
+                            writer.nodes(ast.children(node), scope);
+                        });
+                    }
+                }
+                NodeKind::Else => {
+                    if skipped {
+                        self.nested(node, scope, |writer| {
+                            writer.nodes(ast.children(node), scope);
+                        });
+                    }
+                }
                 NodeKind::Text(text) => self.str(*text, node.span, scope),
                 NodeKind::Emphasis => self.wrapped("em", ast.children(node), scope),
                 NodeKind::Strong => self.wrapped("strong", ast.children(node), scope),
@@ -192,7 +252,7 @@ impl<'a, 's> Writer<'a, 's> {
             self.fail(
                 scope,
                 node.span,
-                format!("elements nest more than {MAX_DEPTH} deep once components are filled in"),
+                format!("elements nest more than {MAX_DEPTH} deep once components and loops are filled in"),
             );
             return;
         }
@@ -219,8 +279,101 @@ impl<'a, 's> Writer<'a, 's> {
         self.out.push('>');
     }
 
+    fn repeat(&mut self, node: &Node<'s>, name: &'s str, list: &'s str, scope: &Scope<'_, 's>) {
+        let site = self.site;
+        let items = match find(site, list, scope) {
+            Found::List(items) => items,
+            // As in `@if`, missing is the same as empty.
+            Found::Missing => return,
+            found => {
+                let at = Span::new(node.span.end - list.len() as u32, node.span.end);
+                return self.unusable(list, found, "a list", at, scope);
+            }
+        };
+        let ast = &self.files[scope.file].file.ast;
+        for (i, item) in items.iter().enumerate() {
+            self.cost += STEP_COST;
+            self.check_size(scope, node.span);
+            if self.failure.is_some() {
+                return;
+            }
+            let inner = Scope {
+                file: scope.file,
+                values: &[(name, Value::Data(item))],
+                item: Some(Item {
+                    list,
+                    number: i + 1,
+                }),
+                outer: Some(scope),
+                content: scope.content,
+            };
+            self.nodes(ast.children(node), &inner);
+        }
+    }
+
+    fn find<'v>(&self, path: &str, scope: &'v Scope<'_, 's>) -> Found<'v, 's>
+    where
+        'a: 'v,
+    {
+        find(self.site, path, scope)
+    }
+
+    /// Reports a value that is missing or of the wrong kind in this item. For
+    /// everything that no item has, the checks before this were enough.
+    fn unusable(
+        &mut self,
+        path: &str,
+        found: Found<'_, 's>,
+        needs: &str,
+        span: Span,
+        scope: &Scope<'_, 's>,
+    ) {
+        let place = scope.item_of(path).map_or(String::new(), |item| {
+            format!(" in item {} of `{}`", item.number, item.list)
+        });
+        let kind = match found {
+            Found::Missing => {
+                let message = format!("`{path}` is missing{place}");
+                self.fail(scope, span, message);
+                let help = format!("add it to the data, or put this inside `@if {path}`");
+                if let Some(failure) = &mut self.failure {
+                    failure.diagnostic.help.get_or_insert(help);
+                }
+                return;
+            }
+            Found::Text(_, true) => Kinds::NUMBER,
+            Found::Text(..) => Kinds::STRING,
+            Found::Bool(_) => Kinds::BOOL,
+            Found::List(_) => Kinds::LIST,
+            Found::Table => Kinds::TABLE,
+        };
+        let kind = kind.name();
+        self.fail(
+            scope,
+            span,
+            format!("`{path}` is a {kind}{place}, but this needs {needs}"),
+        );
+    }
+
+    /// The text of `part`, or `None` after reporting that it has none.
+    fn piece<'v>(&mut self, part: Part<'s>, scope: &'v Scope<'_, 's>) -> Option<&'v str>
+    where
+        'a: 'v,
+    {
+        match part {
+            Part::Text(text) => Some(text),
+            Part::Value(path, span) => match self.find(path, scope) {
+                Found::Text(text, _) => Some(text),
+                found => {
+                    self.unusable(path, found, "text", span, scope);
+                    None
+                }
+            },
+        }
+    }
+
     fn call(&mut self, node: &Node<'s>, call: &Call<'s>, scope: &Scope<'_, 's>) {
-        self.cost += CALL_COST;
+        self.cost += STEP_COST;
         let caller = &self.files[scope.file];
         let Some(&Some(target)) = caller.imports.get(call.name) else {
             return;
@@ -234,11 +387,16 @@ impl<'a, 's> Writer<'a, 's> {
             };
             values.push((prop.name, self.evaluate(arg, prop.kind, scope)));
         }
+        if self.failure.is_some() {
+            return;
+        }
         let ast = &self.files[target].file.ast;
         let has_content = caller.file.ast.children(node).next().is_some();
         let inner = Scope {
             file: target,
-            values,
+            values: &values,
+            item: None,
+            outer: None,
             content: has_content.then_some((node, scope)),
         };
         self.nodes(ast.body(), &inner);
@@ -248,23 +406,34 @@ impl<'a, 's> Writer<'a, 's> {
     fn evaluate<'x>(
         &mut self,
         arg: &Attr<'s>,
-        kind: hotfoil_syntax::PropType,
+        kind: PropType,
         scope: &'x Scope<'_, 's>,
-    ) -> Value<'x>
+    ) -> Value<'x, 's>
     where
-        's: 'x,
+        'a: 'x,
     {
         let Some(value) = arg.value else {
             return Value::Bool(true);
         };
-        if let Some((name, _)) = value.single_value() {
-            return match scope.value(name) {
-                Some(Value::Text(text)) => Value::Text(Cow::Borrowed(text)),
-                Some(Value::Bool(on)) => Value::Bool(*on),
-                None => Value::Bool(false),
+        if let Some((path, span)) = value.single_value() {
+            let found = self.find(path, scope);
+            return match (found, kind) {
+                (Found::Bool(on), PropType::Bool) => Value::Bool(on),
+                (Found::Text(text, _), PropType::Number) if !is_number(text) => {
+                    self.unusable(path, found, "a number", span, scope);
+                    Value::Bool(false)
+                }
+                (Found::Text(text, _), PropType::String | PropType::Url | PropType::Number) => {
+                    Value::Text(Cow::Borrowed(text))
+                }
+                _ => {
+                    let needs = format!("a {}", kind.name());
+                    self.unusable(path, found, &needs, span, scope);
+                    Value::Bool(false)
+                }
             };
         }
-        if kind == hotfoil_syntax::PropType::Bool {
+        if kind == PropType::Bool {
             return Value::Bool(as_bool(value) == Some(true));
         }
         let mut parts = value.parts();
@@ -272,7 +441,10 @@ impl<'a, 's> Writer<'a, 's> {
             return Value::Text(Cow::Borrowed(text));
         }
         let mut text = String::new();
-        for piece in pieces(value, scope) {
+        for part in value.parts() {
+            let Some(piece) = self.piece(part, scope) else {
+                break;
+            };
             text.push_str(piece);
             // Passing `{x}{x}` along doubles the text at every level.
             self.cost += piece.len();
@@ -340,8 +512,8 @@ impl<'a, 's> Writer<'a, 's> {
 
     fn attribute(&mut self, attr: &Attr<'s>, scope: &Scope<'_, 's>) {
         let mut value = attr.value;
-        if let Some((name, _)) = value.and_then(Str::single_value)
-            && let Some(Value::Bool(on)) = scope.value(name)
+        if let Some((path, _)) = value.and_then(Str::single_value)
+            && let Found::Bool(on) = self.find(path, scope)
         {
             if !on {
                 return;
@@ -357,13 +529,7 @@ impl<'a, 's> Writer<'a, 's> {
         if is_url_attribute(attr.name) {
             self.url(value, attr.span, scope);
         } else {
-            for piece in pieces(value, scope) {
-                self.attribute_text(piece);
-                self.check_size(scope, attr.span);
-                if self.failure.is_some() {
-                    return;
-                }
-            }
+            self.attribute_value(value, attr.span, scope);
         }
         self.out.push('"');
     }
@@ -371,10 +537,28 @@ impl<'a, 's> Writer<'a, 's> {
     /// Writes a URL into an attribute. Its text was checked before, but values
     /// can make `javascript:` out of harmless pieces.
     fn url(&mut self, url: Str<'s>, span: Span, scope: &Scope<'_, 's>) {
-        if is_javascript(pieces(url, scope)) {
-            self.fail(scope, span, "`javascript:` URLs are not allowed");
+        if url.has_values() {
+            let site = self.site;
+            let pieces = url.parts().map(|part| match part {
+                Part::Text(text) => text,
+                Part::Value(path, _) => match find(site, path, scope) {
+                    Found::Text(text, _) => text,
+                    // Reported when it is written, below.
+                    _ => "",
+                },
+            });
+            if is_javascript(pieces) {
+                self.fail(scope, span, "`javascript:` URLs are not allowed");
+            }
         }
-        for piece in pieces(url, scope) {
+        self.attribute_value(url, span, scope);
+    }
+
+    fn attribute_value(&mut self, value: Str<'s>, span: Span, scope: &Scope<'_, 's>) {
+        for part in value.parts() {
+            let Some(piece) = self.piece(part, scope) else {
+                return;
+            };
             self.attribute_text(piece);
             self.check_size(scope, span);
             if self.failure.is_some() {
@@ -384,7 +568,10 @@ impl<'a, 's> Writer<'a, 's> {
     }
 
     fn str(&mut self, text: Str<'s>, span: Span, scope: &Scope<'_, 's>) {
-        for piece in pieces(text, scope) {
+        for part in text.parts() {
+            let Some(piece) = self.piece(part, scope) else {
+                return;
+            };
             self.text(piece);
             self.check_size(scope, span);
             if self.failure.is_some() {
@@ -427,10 +614,45 @@ impl<'a, 's> Writer<'a, 's> {
     }
 }
 
-/// The text of `value` with its values filled in.
-fn pieces<'x, 's: 'x>(value: Str<'s>, scope: &'x Scope<'_, 's>) -> impl Iterator<Item = &'x str> {
-    value.parts().map(|part| match part {
-        Part::Text(text) => text,
-        Part::Value(name, _) => scope.text(name),
-    })
+impl<'s> Scope<'_, 's> {
+    /// The item that the first name in `path` stands for.
+    fn item_of(&self, path: &str) -> Option<Item<'s>> {
+        let name = path.split('.').next()?;
+        let mut scope = self;
+        loop {
+            if scope.values.iter().any(|value| value.0 == name) {
+                return scope.item;
+            }
+            scope = scope.outer?;
+        }
+    }
+}
+
+/// The value at `path`. The checks have made sure that it can exist.
+fn find<'v, 's>(site: &'v Site<'s>, path: &str, scope: &'v Scope<'_, 's>) -> Found<'v, 's> {
+    let (name, fields) = match path.split_once('.') {
+        Some((name, fields)) => (name, Some(fields)),
+        None => (path, None),
+    };
+    let mut around = Some(scope);
+    let mut data = None;
+    while let Some(scope) = around {
+        if let Some((_, value)) = scope.values.iter().find(|value| value.0 == name) {
+            match value {
+                Value::Text(text) => return Found::Text(text, false),
+                Value::Bool(on) => return Found::Bool(*on),
+                Value::Data(value) => data = Some(*value),
+            }
+            break;
+        }
+        around = scope.outer;
+    }
+    let mut data = data.or_else(|| site.data(scope.file, name));
+    for field in fields.into_iter().flat_map(|fields| fields.split('.')) {
+        data = match data {
+            Some(Data::Table(table)) => table.get(field),
+            _ => None,
+        };
+    }
+    data.map_or(Found::Missing, Found::from)
 }
