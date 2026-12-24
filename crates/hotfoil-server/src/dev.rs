@@ -19,8 +19,8 @@ use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 use tokio::sync::{Semaphore, watch};
 
-use crate::public::content_type;
 use crate::site::{Route, Site};
+use hotfoil_deploy::content_type;
 
 const EVENTS: &str = "/__hotfoil/events";
 const HTML: &str = "text/html; charset=utf-8";

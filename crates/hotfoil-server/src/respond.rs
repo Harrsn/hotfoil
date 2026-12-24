@@ -296,7 +296,8 @@ fn parse_range(value: &HeaderValue, len: u64) -> Range {
 async fn open(content: &FileContent, start: u64) -> io::Result<File> {
     let mut file = File::open(&content.path).await?;
     let metadata = file.metadata().await?;
-    if metadata.len() != content.len || metadata.modified().ok() != content.modified {
+    let is_same = content.modified.is_none() || metadata.modified().ok() == content.modified;
+    if metadata.len() != content.len || !is_same {
         return Err(io::Error::other("the file has changed"));
     }
     file.seek(SeekFrom::Start(start)).await?;

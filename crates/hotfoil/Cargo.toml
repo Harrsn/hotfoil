@@ -12,10 +12,17 @@ authors.workspace = true
 clap.workspace = true
 hotfoil-assets.workspace = true
 hotfoil-compiler.workspace = true
+hotfoil-deploy.workspace = true
 hotfoil-server.workspace = true
 hotfoil-syntax.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-rustls.workspace = true
+hyper-util.workspace = true
 notify.workspace = true
+rustls.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 toml.workspace = true
 

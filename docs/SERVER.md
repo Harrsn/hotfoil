@@ -45,6 +45,10 @@ Paths are relative to the file. A key that does not exist is an error.
 |---|---|
 | `hosts` | The names of the site. One site can be without, and gets all other requests |
 | `root` | A directory that `hotfoil build` wrote. Use `--compress` for smaller responses |
+| `store` | Instead of `root`: where to keep what is [deployed](#deploying) |
+| `deploy_keys` | Who can deploy: a name for the log, and a public key |
+| `keep_releases` | How many releases to keep, 10 by default. None is removed in its first hour |
+| `keep_previews_days` | How long previews last, 14 days by default |
 | `https` | `false` for plain HTTP, for example behind another server |
 | `certificate`, `key` | PEM files to use instead of ACME |
 | `headers` | Headers for every response. An empty value removes a default one |
@@ -62,6 +66,57 @@ status = 301                      # or 302, 307, 308 (the default)
 ```
 
 A page at `/404` is shown for addresses that do not exist.
+
+## Deploying
+
+Give the site a `store` instead of a `root`, and say who can deploy to it:
+
+```toml
+[[site]]
+hosts = ["example.com", "www.example.com"]
+store = "/var/lib/hotfoil/example"
+
+[site.deploy_keys]
+harrison = "hotfoil-public-…"
+```
+
+`hotfoil key` prints your public key, and makes a key first if you have none. The secret half stays in `~/.config/hotfoil/key` (`%APPDATA%\hotfoil\key` on Windows).
+
+| | |
+|---|---|
+| `hotfoil deploy --to https://example.com` | Build the site here, upload what changed and make it live |
+| `hotfoil deploy --preview` | The same, but only those with the address it prints see it |
+| `hotfoil rollback` | Make the release before the current one live, or any other with `--release` |
+| `hotfoil releases` | List what the server still has |
+
+With the address in `hotfoil.toml`, next to `index.foil`, there is no need for `--to`:
+
+```toml
+[deploy]
+to = "https://example.com"
+```
+
+Visitors get either the old release or the new one, never a mix. A preview stays on in a browser until you visit `/_hotfoil/preview/off`. Do not put a cache that ignores cookies between a preview and its visitors.
+
+In CI, put the secret key into the environment variable `HOTFOIL_KEY`.
+
+### With `git push`
+
+On the server, make a key for the hook with `hotfoil key`, add it to `deploy_keys`, and use this as `hooks/post-receive` in a bare repository:
+
+```sh
+#!/bin/sh
+set -e
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+while read -r _ commit branch; do
+  [ "$branch" = refs/heads/main ] || continue
+  git archive "$commit" | tar -x -C "$work"
+  hotfoil deploy "$work" --to https://example.com
+done
+```
+
+If the build has an error, `git push` shows it and the site stays as it was.
 
 ## With systemd
 

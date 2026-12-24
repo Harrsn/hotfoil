@@ -1,17 +1,15 @@
 //! Everything that one site serves, ready to send.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-use std::{fs, io};
+use std::{fmt, fs, io};
 
+use hotfoil_deploy::{Hash, Manifest, PublicFileError, ReleaseId, Store, StoreError, content_type};
 use hyper::body::Bytes;
 use hyper::header::HeaderValue;
 
-use crate::public::content_type;
 use crate::site::percent_decode;
-use crate::{PublicFileError, public_files};
 
 /// Files up to this size are kept in memory. Larger ones are read when they
 /// are requested.
@@ -26,6 +24,37 @@ const NOT_FOUND: &str = "/404";
 #[derive(Debug, Default)]
 pub struct Release {
     entries: HashMap<String, Entry>,
+    /// What the entries consist of, so that the next release can share it.
+    contents: HashMap<Hash, Content>,
+}
+
+/// Why a release could not be loaded.
+#[derive(Debug)]
+pub enum LoadError {
+    /// A directory could not be read.
+    Directory(PublicFileError),
+    /// A file could not be read.
+    File(PathBuf, io::Error),
+    /// The store could not be read, or is damaged.
+    Store(StoreError),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Directory(error) => error.fmt(f),
+            Self::File(path, error) => write!(f, "cannot read {}: {error}", path.display()),
+            Self::Store(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+impl From<StoreError> for LoadError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
 }
 
 /// What is at one address.
@@ -46,7 +75,7 @@ pub(crate) struct Variant {
     pub(crate) content: Content,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Content {
     Memory(Bytes),
     File(FileContent),
@@ -57,6 +86,7 @@ pub(crate) enum Content {
 pub(crate) struct FileContent {
     pub(crate) path: PathBuf,
     pub(crate) len: u64,
+    /// `None` for one in a store, which never changes.
     pub(crate) modified: Option<SystemTime>,
 }
 
@@ -77,43 +107,117 @@ impl Release {
     /// # Errors
     ///
     /// Fails if something in the directory cannot be read.
-    pub fn load(root: &Path) -> Result<Self, PublicFileError> {
-        if let Err(error) = fs::read_dir(root) {
-            return Err(PublicFileError::Io(root.to_owned(), error));
+    pub fn load(root: &Path) -> Result<Self, LoadError> {
+        let (manifest, paths) = Manifest::of_directory(root).map_err(LoadError::Directory)?;
+        let mut release = Self::default();
+        release.add(&manifest, false, &mut |hash| {
+            let path = paths.get(&hash).ok_or(StoreError::NoRelease)?;
+            let failed = |error| LoadError::File(path.clone(), error);
+            let metadata = fs::metadata(path).map_err(failed)?;
+            if metadata.len() <= IN_MEMORY {
+                let bytes = fs::read(path).map_err(failed)?;
+                return Ok(Content::Memory(bytes.into()));
+            }
+            Ok(Content::File(FileContent {
+                path: path.clone(),
+                len: metadata.len(),
+                modified: metadata.modified().ok(),
+            }))
+        })?;
+        Ok(release)
+    }
+
+    /// Loads a release from a store. Contents that `previous` has as well are
+    /// shared with it.
+    ///
+    /// A visitor can load a page just before a deploy, and the images in it
+    /// just after. Files named by a hash from the other releases in the store
+    /// are therefore served as well.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the release is not there or damaged.
+    pub fn from_store(store: &Store, id: &ReleaseId, previous: &Self) -> Result<Self, LoadError> {
+        let mut release = Self::default();
+        let mut read = |hash: Hash| {
+            if let Some(content) = previous.contents.get(&hash) {
+                return Ok(content.clone());
+            }
+            let path = store.blob(hash);
+            let failed = |error| LoadError::File(path.clone(), error);
+            let len = fs::metadata(&path).map_err(failed)?.len();
+            if len > IN_MEMORY {
+                return Ok(Content::File(FileContent {
+                    path,
+                    len,
+                    modified: None,
+                }));
+            }
+            let bytes = fs::read(&path).map_err(failed)?;
+            // Better the old release than a broken new one.
+            if Hash::of(&bytes) != hash {
+                return Err(StoreError::Damaged(path).into());
+            }
+            Ok(Content::Memory(bytes.into()))
+        };
+        release.add(&store.manifest(id)?, false, &mut read)?;
+        for other in store.releases()? {
+            // One can be removed while this goes on.
+            if other.id != *id
+                && let Ok(manifest) = store.manifest(&other.id)
+            {
+                release.add(&manifest, true, &mut read)?;
+            }
         }
-        let mut entries = HashMap::new();
+        Ok(release)
+    }
+
+    /// Adds the files of a manifest, or only those named by a hash. Does not
+    /// replace anything.
+    fn add(
+        &mut self,
+        manifest: &Manifest,
+        only_hashed: bool,
+        read: &mut impl FnMut(Hash) -> Result<Content, LoadError>,
+    ) -> Result<(), LoadError> {
         let mut compressed = Vec::new();
-        for file in public_files(root)? {
-            if is_hidden(&file.url) {
+        for (path, file) in manifest.files() {
+            let address = address(path);
+            if (only_hashed && !path.starts_with(HASHED)) || self.entries.contains_key(address) {
                 continue;
             }
-            let content = read(&FileContent {
-                path: file.path.clone(),
-                len: file.len,
-                modified: file.modified,
-            })
-            .map_err(|error| PublicFileError::Io(file.path.clone(), error))?;
-            if file.url.ends_with(".br") || file.url.ends_with(".gz") {
-                compressed.push((file.url, content));
+            let content = match self.contents.get(&file.hash) {
+                Some(content) => content.clone(),
+                None => match read(file.hash) {
+                    Ok(content) => content,
+                    // From another release, which may just have been removed.
+                    Err(_) if only_hashed => continue,
+                    Err(error) => return Err(error),
+                },
+            };
+            self.contents.insert(file.hash, content.clone());
+            let variant = Variant::new(file.hash, content);
+            if path.ends_with(".br") || path.ends_with(".gz") {
+                compressed.push((path, variant));
                 continue;
             }
-            let (url, content_type) = (address(&file.url), content_type(&file.url));
-            entries.insert(url, Entry::new(&file.url, content_type, content));
+            let entry = Entry::new(path, content_type(path), variant);
+            self.entries.insert(address.to_owned(), entry);
         }
         // Next to the original, these are another form of it. On their own,
         // they are ordinary downloads.
-        for (url, content) in compressed {
-            let (original, extension) = url.split_at(url.len() - ".br".len());
-            match entries.get_mut(&address(original)) {
-                Some(entry) if extension == ".br" => entry.brotli = Some(content),
-                Some(entry) => entry.gzip = Some(content),
+        for (path, variant) in compressed {
+            let (original, extension) = path.split_at(path.len() - ".br".len());
+            match self.entries.get_mut(address(original)) {
+                Some(entry) if extension == ".br" => entry.brotli = Some(variant),
+                Some(entry) => entry.gzip = Some(variant),
                 None => {
-                    let entry = Entry::new(&url, "application/octet-stream", content);
-                    entries.insert(url, entry);
+                    let entry = Entry::new(path, "application/octet-stream", variant);
+                    self.entries.insert(path.to_owned(), entry);
                 }
             }
         }
-        Ok(Self { entries })
+        Ok(())
     }
 
     /// How many addresses there are.
@@ -150,38 +254,26 @@ impl Entry {
     }
 }
 
-/// Reads a file or, if it is large, only its hash.
-fn read(file: &FileContent) -> io::Result<Variant> {
-    let (hash, content) = if file.len <= IN_MEMORY {
-        let bytes = fs::read(&file.path)?;
-        (blake3::hash(&bytes), Content::Memory(bytes.into()))
-    } else {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update_reader(fs::File::open(&file.path)?)?;
-        (hasher.finalize(), Content::File(file.clone()))
-    };
-    let mut etag = String::with_capacity(34);
-    let _ = write!(etag, "\"{}\"", &hash.to_hex()[..32]);
-    Ok(Variant {
-        etag: HeaderValue::from_str(&etag).map_err(io::Error::other)?,
-        content,
-    })
-}
-
-/// `/about` for `/about/index.html`, and `/` for `/index.html`.
-fn address(url: &str) -> String {
-    match url.strip_suffix("/index.html") {
-        Some("") => "/".to_owned(),
-        Some(directory) => directory.to_owned(),
-        None => url.to_owned(),
+impl Variant {
+    fn new(hash: Hash, content: Content) -> Self {
+        // Half of the hash is more than enough, and hexadecimal digits are
+        // always a valid header.
+        let etag = format!("\"{}\"", &hash.to_string()[..32]);
+        let etag = HeaderValue::from_str(&etag);
+        Self {
+            etag: etag.unwrap_or(HeaderValue::from_static("\"\"")),
+            content,
+        }
     }
 }
 
-/// Whether any part of the path starts with a dot. `.well-known` is the one
-/// that is meant to be public.
-fn is_hidden(url: &str) -> bool {
-    url.split('/')
-        .any(|part| part.starts_with('.') && part != ".well-known")
+/// `/about` for `/about/index.html`, and `/` for `/index.html`.
+fn address(path: &str) -> &str {
+    match path.strip_suffix("/index.html") {
+        Some("") => "/",
+        Some(directory) => directory,
+        None => path,
+    }
 }
 
 #[cfg(test)]
@@ -197,16 +289,6 @@ mod tests {
             ("/xindex.html", "/xindex.html"),
         ] {
             assert_eq!(address(file), url);
-        }
-    }
-
-    #[test]
-    fn hidden_files() {
-        for url in ["/.env", "/.git/config", "/a/.b/c"] {
-            assert!(is_hidden(url), "{url}");
-        }
-        for url in ["/", "/a.b", "/.well-known/security.txt"] {
-            assert!(!is_hidden(url), "{url}");
         }
     }
 }

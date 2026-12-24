@@ -1,4 +1,4 @@
-//! The allowlist of static files.
+//! Listing the files in a directory, and what kind each one is.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -103,7 +103,8 @@ fn present<T>(path: &Path, result: io::Result<T>) -> Result<Option<T>, PublicFil
 }
 
 /// The `Content-Type` for a path, by extension.
-pub(crate) fn content_type(path: &str) -> &'static str {
+#[must_use]
+pub fn content_type(path: &str) -> &'static str {
     let name = path.rsplit('/').next().unwrap_or(path);
     let extension = name.rsplit_once('.').map_or("", |(_, e)| e);
     match extension.to_ascii_lowercase().as_str() {

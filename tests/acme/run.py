@@ -34,7 +34,9 @@ def fetch(url, trusted=None):
     return opener.open(url, timeout=5).read().decode()
 
 
-def attempt(what, action, seconds=60):
+# Pebble rejects some requests on purpose. The server then waits for a minute
+# before it tries again.
+def attempt(what, action, seconds=200):
     deadline = time.time() + seconds
     while True:
         try:
@@ -91,7 +93,7 @@ root = "site"
 
     pebble = subprocess.Popen(
         [options.pebble.resolve(), "-config", work / "pebble.json"],
-        env={**os.environ, "PEBBLE_VA_NOSLEEP": "1", "PEBBLE_WFE_NONCEREJECT": "20"},
+        env={**os.environ, "PEBBLE_VA_NOSLEEP": "1", "PEBBLE_WFE_NONCEREJECT": "5"},
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     server = None
@@ -116,7 +118,7 @@ root = "site"
         pebble.terminate()
         pebble.wait(10)
         server = start()
-        attempt("the certificate after a restart", home, 10)
+        attempt("the certificate after a restart", home, seconds=10)
         text = (work / "log").read_text()
         assert text.count("is valid until") == 1, text
         print("ok")

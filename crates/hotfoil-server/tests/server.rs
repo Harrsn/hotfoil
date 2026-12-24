@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use hotfoil_server::{
     HeaderName, HeaderValue, Host, Log, Redirect, Release, Server, ServerConfig, ServerHandle,
-    StatusCode, Tls,
+    Source, StatusCode, Tls,
 };
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -37,7 +37,7 @@ fn put(root: &Path, path: &str, contents: impl AsRef<[u8]>) {
 fn host(names: &[&str], root: &Path) -> Host {
     Host {
         names: names.iter().map(|name| (*name).to_owned()).collect(),
-        release: Arc::new(Release::load(root).unwrap()),
+        source: Source::Release(Arc::new(Release::load(root).unwrap())),
         redirects: Vec::new(),
         headers: Vec::new(),
         tls: Tls::Off,

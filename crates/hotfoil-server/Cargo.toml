@@ -9,6 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+hotfoil-deploy.workspace = true
 blake3.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true

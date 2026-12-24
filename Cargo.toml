@@ -14,16 +14,19 @@ authors = ["Harrison Korodi"]
 hotfoil-syntax = { path = "crates/hotfoil-syntax", version = "0.0.1" }
 hotfoil-compiler = { path = "crates/hotfoil-compiler", version = "0.0.1" }
 hotfoil-assets = { path = "crates/hotfoil-assets", version = "0.0.1" }
+hotfoil-deploy = { path = "crates/hotfoil-deploy", version = "0.0.1" }
 hotfoil-server = { path = "crates/hotfoil-server", version = "0.0.1" }
 
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
 # `pure` leaves out the C and assembly versions, which need a C compiler.
 blake3 = { version = "1.8.9", default-features = false, features = ["std", "pure"] }
 brotli = { version = "9.1.6", default-features = false, features = ["std"] }
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 http-body-util = { version = "0.1.5", default-features = false, features = ["channel"] }
-hyper = { version = "1.13", default-features = false, features = ["http1", "http2", "server"] }
-hyper-util = { version = "0.1.22", default-features = false, features = ["http1", "http2", "server-auto", "server-graceful", "tokio"] }
+hyper = { version = "1.13", default-features = false, features = ["client", "http1", "http2", "server"] }
+hyper-rustls = { version = "0.27.11", default-features = false, features = ["aws-lc-rs", "http1", "http2", "rustls-platform-verifier", "tls12"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["client-legacy", "http1", "http2", "server-auto", "server-graceful", "tokio"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 instant-acme = { version = "0.8.6", default-features = false, features = ["aws-lc-rs", "hyper-rustls", "rcgen"] }
 moxcms = "0.8.2"

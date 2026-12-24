@@ -44,18 +44,7 @@ pub(crate) fn run(dir: &Path, out: &Path, compress: bool) -> Result<(), String> 
         .map_err(|error| format!("error: cannot use {} as output: {error}", out.display()))?;
     check(&source, &target).map_err(|why| format!("error: {} {why}", out.display()))?;
 
-    let cache = Arc::new(Cache::new(source.join(CACHE)));
-    let compile = || {
-        let mut builder = Builder::new(source.clone(), Some(Arc::clone(&cache)));
-        builder.build(&[], &mut Vec::new())
-    };
-    let mut project = compile()?;
-    let encoded = encode(&project.assets, &cache)?;
-    if encoded > 0 {
-        // Some may have come out larger than the original. Only now is it
-        // known which, and pages must not offer those.
-        project = compile()?;
-    }
+    let (project, cache, encoded) = compile(source)?;
     write(&project, &cache, compress, &target)
         .map_err(|error| format!("error: cannot write {}: {error}", out.display()))?;
     let encoded = match encoded {
@@ -70,6 +59,47 @@ pub(crate) fn run(dir: &Path, out: &Path, compress: bool) -> Result<(), String> 
         started.elapsed().as_secs_f64() * 1000.0
     ));
     Ok(())
+}
+
+/// Compiles the site and encodes its images. Returns how many images were
+/// encoded as well.
+fn compile(source: PathBuf) -> Result<(Project, Arc<Cache>, usize), String> {
+    let cache = Arc::new(Cache::new(source.join(CACHE)));
+    let build = || {
+        let mut builder = Builder::new(source.clone(), Some(Arc::clone(&cache)));
+        builder.build(&[], &mut Vec::new())
+    };
+    let mut project = build()?;
+    let encoded = encode(&project.assets, &cache)?;
+    if encoded > 0 {
+        // Some may have come out larger than the original. Only now is it
+        // known which, and pages must not offer those.
+        project = build()?;
+    }
+    Ok((project, cache, encoded))
+}
+
+/// A build that is deleted when it goes out of scope.
+pub(crate) struct Built(Temporary);
+
+impl Built {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0.0
+    }
+}
+
+/// Builds the site for uploading, compressed.
+pub(crate) fn for_deploy(dir: &Path) -> Result<Built, String> {
+    let source = dir
+        .canonicalize()
+        .map_err(|error| format!("error: cannot read {}: {error}", dir.display()))?;
+    let out = source.join(format!(".hotfoil/deploy-{}", std::process::id()));
+    let (project, cache, _) = compile(source)?;
+    // Before writing, so that a failure there cleans up as well.
+    let built = Built(Temporary(out.clone()));
+    write(&project, &cache, true, &out)
+        .map_err(|error| format!("error: cannot write {}: {error}", out.display()))?;
+    Ok(built)
 }
 
 /// Encodes every image that is not in the cache, and returns how many.
@@ -246,7 +276,7 @@ fn put(path: &Path, write: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
 }
 
 /// A directory that is deleted when it goes out of scope, if it still exists.
-struct Temporary(PathBuf);
+pub(crate) struct Temporary(PathBuf);
 
 impl Temporary {
     fn create(path: PathBuf) -> io::Result<Self> {

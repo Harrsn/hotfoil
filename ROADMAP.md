@@ -30,7 +30,7 @@ HTTP/1.1 and HTTP/2, TLS through ACME, virtual hosts, redirects, custom headers,
 
 **Exit:** a 24-hour load test shows no errors and flat memory; security headers are on by default.
 
-## Phase 5: Deploys
+## Phase 5: Deploys (done)
 
 Content-addressed store, `hotfoil deploy`, `hotfoil rollback`, previews, garbage collection, Git push.
 

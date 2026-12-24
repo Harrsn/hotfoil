@@ -791,11 +791,18 @@ dependencies = [
  "criterion",
  "hotfoil-assets",
  "hotfoil-compiler",
+ "hotfoil-deploy",
  "hotfoil-server",
  "hotfoil-syntax",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
  "image",
  "notify",
+ "rustls",
  "serde",
+ "serde_json",
  "tokio",
  "toml",
 ]
@@ -823,10 +830,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotfoil-deploy"
+version = "0.0.1"
+dependencies = [
+ "aws-lc-rs",
+ "blake3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hotfoil-server"
 version = "0.0.1"
 dependencies = [
  "blake3",
+ "hotfoil-deploy",
  "http-body-util",
  "hyper",
  "hyper-util",
