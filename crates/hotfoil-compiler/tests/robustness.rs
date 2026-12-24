@@ -186,6 +186,49 @@ fn mutated_data() {
     mutate(FILES, &PIECES, 40_000);
 }
 
+#[test]
+fn mutated_markdown() {
+    const FILES: Files<3> = [
+        (
+            "pages/post.md",
+            include_str!("fixtures/005-markdown/input.md"),
+        ),
+        (
+            "components/post.foil",
+            include_str!("fixtures/005-markdown/components/post.foil"),
+        ),
+        (
+            "text/note.md",
+            include_str!("fixtures/005-markdown/text/note.md"),
+        ),
+    ];
+    const PIECES: [&str; 22] = [
+        "+++\n",
+        "`",
+        "```\n",
+        "*",
+        "_",
+        "[",
+        "](",
+        ")",
+        "<b>",
+        "<!--",
+        "-->",
+        "|",
+        "\n\n",
+        "> ",
+        "1. ",
+        "- ",
+        "![",
+        "javascript:",
+        "&",
+        "\"",
+        "<script>",
+        "</title>",
+    ];
+    mutate(FILES, &PIECES, 40_000);
+}
+
 /// Compiles sites with one file damaged, and checks what still compiles.
 fn mutate<const N: usize>(files: Files<N>, pieces: &[&str], rounds: usize) {
     let mut random = Random(0xA076_1D64_78BD_642F);
@@ -234,6 +277,19 @@ fn largest_sources() {
         }
         source
     };
+    for unit in [
+        "*a", "[a](b", "> ", "`", "- a\n", "|a", "# a\n", "<a ", "&", "a\n\n",
+    ] {
+        let mut source = String::from("+++\ntitle = \"x\"\n+++\n");
+        while source.len() < MAX_SOURCE_BYTES / 4 {
+            source.push_str(unit);
+        }
+        let mut library = Library::default();
+        library.add_page("pages/x.md", &source);
+        if let Ok(site) = library.finish() {
+            assert_eq!(site.pages().count(), 1);
+        }
+    }
     let mut tokens = String::from("@page\n  title: x\n@theme\n");
     for i in 0..100_000 {
         tokens += &format!("  a{i}: b\n");

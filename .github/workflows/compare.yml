@@ -1,0 +1,32 @@
+name: Compare
+
+# Times HotFoil, Hugo and Zola on the same site. Runs by hand, and when the
+# comparison itself changes.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [bench/compare/**, .github/workflows/compare.yml]
+
+permissions:
+  contents: read
+
+env:
+  HUGO: 0.171.0
+  ZOLA: 0.23.2
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release
+      - name: Download the others
+        run: |
+          mkdir tools && cd tools
+          curl -fsSL "https://github.com/gohugoio/hugo/releases/download/v$HUGO/hugo_${HUGO}_linux-amd64.tar.gz" | tar xz hugo
+          curl -fsSL "https://github.com/getzola/zola/releases/download/v$ZOLA/zola-v$ZOLA-x86_64-unknown-linux-gnu.tar.gz" | tar xz
+          sha256sum hugo zola
+      - run: |
+          set -o pipefail
+          python3 bench/compare/run.py --hotfoil target/release/hotfoil \
+            --hugo tools/hugo --zola tools/zola | tee -a "$GITHUB_STEP_SUMMARY"

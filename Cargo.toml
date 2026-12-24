@@ -20,6 +20,7 @@ http-body-util = { version = "0.1.5", default-features = false, features = ["cha
 hyper = { version = "1.13", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
 notify = "9.0"
+pulldown-cmark = { version = "0.13.6", default-features = false }
 toml = { version = "1.2", default-features = false, features = ["parse", "std"] }
 tokio = { version = "1.55", default-features = false, features = ["fs", "io-util", "net", "rt", "sync", "time"] }
 

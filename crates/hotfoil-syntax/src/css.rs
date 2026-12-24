@@ -27,7 +27,10 @@ impl<'s> Parser<'s> {
             return true;
         }
 
-        if self.frames.last().map(|f| f.kind) == Some(FrameKind::Style) {
+        if matches!(
+            self.frames.last().map(|f| f.kind),
+            Some(FrameKind::Style | FrameKind::GlobalStyle)
+        ) {
             self.report(start, end, "expected a rule with an indented block")
                 .help("declarations go inside a rule, indented below its selector");
             return true;

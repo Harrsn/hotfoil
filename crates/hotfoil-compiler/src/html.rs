@@ -10,21 +10,25 @@ use hotfoil_syntax::{
 use crate::MAX_PAGE_BYTES;
 use crate::check::{VOID, as_bool, is_javascript, is_number, is_url_attribute};
 use crate::data::{Data, Kinds};
-use crate::library::{Checked, Site};
+use crate::escape;
+use crate::library::{Checked, Index, Site};
 
 /// What a call or one turn of a loop costs against [`MAX_PAGE_BYTES`], even if it writes nothing.
 const STEP_COST: usize = 64;
 
 /// Why a page could not be written.
 pub(crate) struct Failure {
-    /// The index of the file.
-    pub(crate) file: usize,
+    pub(crate) file: Index,
     pub(crate) diagnostic: Diagnostic,
 }
 
-/// Writes the page at index `page`, which needs the styles of `components`.
-pub(crate) fn page(site: &Site<'_>, page: usize, components: &[usize]) -> Result<String, Failure> {
-    let source = site.files[page].file.source.len();
+/// Writes a page, which needs the styles of `components`.
+pub(crate) fn page(site: &Site<'_>, page: Index, components: &[usize]) -> Result<String, Failure> {
+    let source = match page {
+        Index::Foil(i) => site.files[i].file.source.len(),
+        Index::Markdown(i) => site.markdown[i].html.len(),
+        Index::Data(_) => 0,
+    };
     let mut writer = Writer {
         site,
         files: &site.files,
@@ -60,8 +64,23 @@ struct Scope<'x, 's> {
     item: Option<Item<'s>>,
     /// The scope around an `@for`, in the same file.
     outer: Option<&'x Scope<'x, 's>>,
-    /// What goes into `@slot`: the children of a call, and their own scope.
-    content: Option<(&'x Node<'s>, &'x Scope<'x, 's>)>,
+    content: Option<Content<'x, 's>>,
+}
+
+/// What goes into `@slot`.
+#[derive(Clone, Copy)]
+enum Content<'x, 's> {
+    /// The children of a call, and the scope they were written in.
+    Children(&'x Node<'s>, &'x Scope<'x, 's>),
+    /// A rendered Markdown page.
+    Html(&'x str),
+}
+
+/// What the document says about itself.
+struct Head<'x> {
+    title: &'x str,
+    description: Option<&'x str>,
+    lang: &'x str,
 }
 
 #[derive(Clone, Copy)]
@@ -116,56 +135,137 @@ impl Found<'_, '_> {
 }
 
 impl<'a, 's> Writer<'a, 's> {
-    fn document(&mut self, page: usize, components: &[usize]) {
-        let files = self.files;
-        let ast = &files[page].file.ast;
-        let head = ast.page;
+    fn document(&mut self, page: Index, components: &[usize]) {
+        let site = self.site;
+        let head = match page {
+            Index::Foil(i) => {
+                let page = site.files[i].file.ast.page;
+                Head {
+                    title: page.and_then(|p| p.title).unwrap_or_default(),
+                    description: page.and_then(|p| p.description),
+                    lang: page.and_then(|p| p.lang).unwrap_or("en"),
+                }
+            }
+            Index::Markdown(i) => {
+                let front = site.markdown[i].front.as_ref();
+                let get = |key| match front?.values.get(key) {
+                    Some(Data::Text(text)) => Some(text.as_ref()),
+                    _ => None,
+                };
+                Head {
+                    title: get("title").unwrap_or_default(),
+                    description: get("description"),
+                    lang: get("lang").unwrap_or("en"),
+                }
+            }
+            Index::Data(_) => return,
+        };
         self.out.push_str("<!doctype html><html lang=\"");
-        self.attribute_text(head.and_then(|p| p.lang).unwrap_or("en"));
+        escape::attribute(&mut self.out, head.lang);
         self.out.push_str(
             "\"><head><meta charset=\"utf-8\">\
              <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>",
         );
-        self.text(head.and_then(|p| p.title).unwrap_or_default());
+        escape::text(&mut self.out, head.title);
         self.out.push_str("</title>");
-        if let Some(description) = head.and_then(|p| p.description) {
+        if let Some(description) = head.description {
             self.out.push_str("<meta name=\"description\" content=\"");
-            self.attribute_text(description);
+            escape::attribute(&mut self.out, description);
             self.out.push_str("\">");
         }
+        let own = match page {
+            Index::Foil(i) => Some(i),
+            _ => None,
+        };
+        self.styles(own, components);
+        self.out.push_str("</head><body>");
+        match page {
+            Index::Foil(i) => {
+                let scope = Scope::new(i, &[], None);
+                self.nodes(site.files[i].file.ast.body(), &scope);
+            }
+            Index::Markdown(i) => self.markdown_page(i),
+            Index::Data(_) => {}
+        }
+        self.out.push_str("</body></html>");
+    }
 
-        // The page comes last, so that it wins over its components.
-        let own = &files[page].sheet;
-        let rules = components
-            .iter()
-            .map(|component| &files[*component].sheet.rules)
-            .chain([&own.rules]);
+    /// Writes the `<style>` element, if there is any CSS. The page comes last,
+    /// so that it wins over its components.
+    fn styles(&mut self, own: Option<usize>, components: &[usize]) {
+        let files = self.files;
+        let sheets = || components.iter().chain(&own).map(|i| &files[*i].sheet);
         let start = self.out.len();
         self.out.push_str("<style>");
-        self.out.push_str(&own.theme);
-        rules.for_each(|rules| self.out.push_str(rules));
+
+        let own_theme = own.map_or(&[][..], |i| &files[i].sheet.theme);
+        let mut open = ":root{--";
+        for (name, value) in sheets().flat_map(|sheet| &sheet.theme) {
+            let is_own = own_theme.iter().any(|entry| std::ptr::eq(&entry.0, name));
+            if !is_own && own_theme.iter().any(|entry| entry.0 == *name) {
+                // The page has its own value for this one.
+                continue;
+            }
+            self.out.push_str(open);
+            self.out.push_str(name);
+            self.out.push(':');
+            self.out.push_str(value);
+            open = ";--";
+        }
+        if open == ";--" {
+            self.out.push('}');
+        }
+        sheets().for_each(|sheet| self.out.push_str(&sheet.globals));
+        sheets().for_each(|sheet| self.out.push_str(&sheet.rules));
         if self.out.len() == start + "<style>".len() {
             self.out.truncate(start);
         } else {
             self.out.push_str("</style>");
         }
+    }
 
-        self.out.push_str("</head><body>");
-        let scope = Scope {
-            file: page,
-            values: &[],
-            item: None,
-            outer: None,
-            content: None,
+    /// Writes a Markdown page into its layout. The front matter has been
+    /// checked against the props.
+    fn markdown_page(&mut self, page: usize) {
+        let site = self.site;
+        let file = &site.markdown[page];
+        let Some(layout) = site.layout(page) else {
+            self.out.push_str(&file.html);
+            return;
         };
-        self.nodes(ast.body(), &scope);
-        self.out.push_str("</body></html>");
+        let nothing = Scope::new(layout, &[], None);
+        let mut values = Vec::new();
+        for prop in site.files[layout].file.props() {
+            let given = file.front.as_ref().and_then(|f| f.values.get(prop.name));
+            if let Some(value) = given {
+                if let Data::Text(text) = value
+                    && prop.kind == PropType::Url
+                    && is_javascript([text.as_ref()])
+                {
+                    let front = file.front.as_ref();
+                    let at = front.and_then(|f| f.keys.get(prop.name)).copied();
+                    self.failure.get_or_insert_with(|| Failure {
+                        file: Index::Markdown(page),
+                        diagnostic: Diagnostic::new(
+                            at.unwrap_or(Span::new(0, 0)),
+                            "`javascript:` URLs are not allowed",
+                        ),
+                    });
+                    return;
+                }
+                values.push((prop.name, Value::Data(value)));
+            } else if let Some(default) = &prop.default {
+                values.push((prop.name, self.evaluate(default, prop.kind, &nothing)));
+            }
+        }
+        let scope = Scope::new(layout, &values, Some(Content::Html(&file.html)));
+        self.nodes(site.files[layout].file.ast.body(), &scope);
     }
 
     fn fail(&mut self, scope: &Scope<'_, 's>, span: Span, message: impl Into<String>) {
         // The first is the cause. What follows may only be a consequence.
         self.failure.get_or_insert_with(|| Failure {
-            file: scope.file,
+            file: Index::Foil(scope.file),
             diagnostic: Diagnostic::new(span, message),
         });
     }
@@ -202,7 +302,8 @@ impl<'a, 's> Writer<'a, 's> {
                     writer.call(node, call, scope);
                 }),
                 NodeKind::Slot => self.nested(node, scope, |writer| match scope.content {
-                    Some((call, outer)) => {
+                    Some(Content::Html(html)) => writer.out.push_str(html),
+                    Some(Content::Children(call, outer)) => {
                         let ast = &writer.files[outer.file].file.ast;
                         writer.nodes(ast.children(call), outer);
                     }
@@ -225,6 +326,9 @@ impl<'a, 's> Writer<'a, 's> {
                             writer.nodes(ast.children(node), scope);
                         });
                     }
+                }
+                NodeKind::Markdown { path } => {
+                    self.out.push_str(self.site.markdown_html(path));
                 }
                 NodeKind::Text(text) => self.str(*text, node.span, scope),
                 NodeKind::Emphasis => self.wrapped("em", ast.children(node), scope),
@@ -392,13 +496,8 @@ impl<'a, 's> Writer<'a, 's> {
         }
         let ast = &self.files[target].file.ast;
         let has_content = caller.file.ast.children(node).next().is_some();
-        let inner = Scope {
-            file: target,
-            values: &values,
-            item: None,
-            outer: None,
-            content: has_content.then_some((node, scope)),
-        };
+        let content = has_content.then_some(Content::Children(node, scope));
+        let inner = Scope::new(target, &values, content);
         self.nodes(ast.body(), &inner);
     }
 
@@ -559,7 +658,7 @@ impl<'a, 's> Writer<'a, 's> {
             let Some(piece) = self.piece(part, scope) else {
                 return;
             };
-            self.attribute_text(piece);
+            escape::attribute(&mut self.out, piece);
             self.check_size(scope, span);
             if self.failure.is_some() {
                 return;
@@ -572,45 +671,28 @@ impl<'a, 's> Writer<'a, 's> {
             let Some(piece) = self.piece(part, scope) else {
                 return;
             };
-            self.text(piece);
+            escape::text(&mut self.out, piece);
             self.check_size(scope, span);
             if self.failure.is_some() {
                 return;
             }
         }
     }
+}
 
-    // Escaping happens in these two functions, plus the checks on CSS.
-
-    /// Appends text between tags.
-    fn text(&mut self, text: &str) {
-        self.escaped(text, |b| match b {
-            b'&' => Some("&amp;"),
-            b'<' => Some("&lt;"),
-            _ => None,
-        });
-    }
-
-    /// Appends text inside a double-quoted attribute value.
-    fn attribute_text(&mut self, text: &str) {
-        self.escaped(text, |b| match b {
-            b'&' => Some("&amp;"),
-            b'<' => Some("&lt;"),
-            b'"' => Some("&quot;"),
-            _ => None,
-        });
-    }
-
-    fn escaped(&mut self, text: &str, escape: impl Fn(u8) -> Option<&'static str>) {
-        let mut from = 0;
-        for (i, b) in text.bytes().enumerate() {
-            if let Some(replacement) = escape(b) {
-                self.out.push_str(&text[from..i]);
-                self.out.push_str(replacement);
-                from = i + 1;
-            }
+impl<'x, 's> Scope<'x, 's> {
+    fn new(
+        file: usize,
+        values: &'x [(&'s str, Value<'x, 's>)],
+        content: Option<Content<'x, 's>>,
+    ) -> Self {
+        Self {
+            file,
+            values,
+            item: None,
+            outer: None,
+            content,
         }
-        self.out.push_str(&text[from..]);
     }
 }
 

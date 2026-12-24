@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use hotfoil_syntax::{Diagnostic, MAX_SOURCE_BYTES, Span};
+use hotfoil_syntax::{MAX_SOURCE_BYTES, Span};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
@@ -12,7 +12,7 @@ use crate::check::is_number;
 use crate::report::Reporter;
 
 /// A value in a data file.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Data<'s> {
     /// Text, or a date or time as it was written.
     Text(Cow<'s, str>),
@@ -79,7 +79,7 @@ pub(crate) struct Shape<'s> {
 }
 
 impl<'s> Shape<'s> {
-    fn of(data: &Data<'s>) -> Self {
+    pub(crate) fn of(data: &Data<'s>) -> Self {
         let mut shape = Self::default();
         shape.add(data);
         shape
@@ -162,6 +162,49 @@ fn read_table<'s>(table: DeTable<'s>, report: &mut Reporter) -> Table<'s> {
         .collect()
 }
 
+/// A table and where its keys are.
+pub(crate) struct ParsedTable<'s> {
+    pub(crate) values: Table<'s>,
+    pub(crate) keys: BTreeMap<Cow<'s, str>, Span>,
+}
+
+/// Parses TOML that starts at `offset` in its file. Returns `None` after
+/// reporting that it is not valid.
+pub(crate) fn parse_table<'s>(
+    source: &'s str,
+    offset: usize,
+    report: &mut Reporter,
+) -> Option<ParsedTable<'s>> {
+    let mut inner = Reporter::default();
+    let table = match DeTable::parse(source) {
+        Ok(table) => table.into_inner(),
+        Err(error) => {
+            let span = error.span().unwrap_or_default();
+            let at = to_span(span.start + offset..span.end + offset);
+            report.report(at, error.message());
+            return None;
+        }
+    };
+    let mut keys = BTreeMap::new();
+    let mut values = Table::new();
+    for (key, value) in table {
+        let span = key.span();
+        let key = key.into_inner();
+        keys.insert(key.clone(), to_span(span.start + offset..span.end + offset));
+        values.insert(key, Data::read(value, &mut inner));
+    }
+    for problem in inner.finish() {
+        let span = problem.span;
+        let offset = offset as u32;
+        let at = Span::new(span.start + offset, span.end + offset);
+        let report = report.report(at, problem.message);
+        if let Some(help) = problem.help {
+            report.help(help);
+        }
+    }
+    Some(ParsedTable { values, keys })
+}
+
 /// A parsed data file.
 pub(crate) struct DataFile<'s> {
     pub(crate) path: &'s str,
@@ -177,23 +220,14 @@ pub(crate) struct DataFile<'s> {
 impl<'s> DataFile<'s> {
     pub(crate) fn new(path: &'s str, source: &'s str) -> Self {
         let mut report = Reporter::default();
-        let parsed = if source.len() > MAX_SOURCE_BYTES {
-            Err(Diagnostic::new(
-                Span::new(0, 0),
-                "data file is larger than 4 MiB",
-            ))
+        let table = if source.len() > MAX_SOURCE_BYTES {
+            report.report(Span::new(0, 0), "data file is larger than 4 MiB");
+            None
         } else {
-            DeTable::parse(source).map_err(|error| {
-                Diagnostic::new(to_span(error.span().unwrap_or_default()), error.message())
-            })
+            parse_table(source, 0, &mut report)
         };
-        let (values, parsed) = match parsed {
-            Ok(table) => (read_table(table.into_inner(), &mut report), true),
-            Err(problem) => {
-                report.report(problem.span, problem.message);
-                (Table::new(), false)
-            }
-        };
+        let parsed = table.is_some();
+        let values = table.map(|table| table.values).unwrap_or_default();
         let shapes = values
             .iter()
             .map(|(key, value)| (key.clone(), Shape::of(value)))

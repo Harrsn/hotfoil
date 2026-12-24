@@ -148,6 +148,28 @@ fn data_files_reload_the_pages_that_use_them() {
 }
 
 #[test]
+fn listings_follow_the_pages_they_mention() {
+    let dir = directory("listings_follow");
+    let list = "@pages posts from \"pages/blog\"\n@page\n  title: Blog\n@for post in posts\n  i \"{post.title}\"\n";
+    fs::write(dir.join("index.foil"), list).unwrap();
+    let dev = Dev::start(&dir);
+    assert!(dev.get("/").contains("cannot read `pages/blog`"));
+
+    fs::create_dir_all(dir.join("pages/blog")).unwrap();
+    let post = |title: &str| format!("+++\ntitle = \"{title}\"\n+++\nText.\n");
+    fs::write(dir.join("pages/blog/a.md"), post("One")).unwrap();
+    eventually(&dev, "/", "<i>One</i>");
+    eventually(&dev, "/blog/a", "<p>Text.</p>");
+    fs::write(dir.join("pages/blog/b.md"), post("Two")).unwrap();
+    eventually(&dev, "/", "<i>One</i><i>Two</i>");
+    fs::write(dir.join("pages/blog/a.md"), post("Uno")).unwrap();
+    eventually(&dev, "/", "<i>Uno</i><i>Two</i>");
+    fs::remove_file(dir.join("pages/blog/b.md")).unwrap();
+    eventually(&dev, "/blog/b", "HTTP/1.1 404 ");
+    assert!(!dev.get("/").contains("Two"));
+}
+
+#[test]
 fn a_directory_that_does_not_exist_is_an_error() {
     let output = Command::new(env!("CARGO_BIN_EXE_hotfoil"))
         .args(["dev", "no-such-directory"])

@@ -22,7 +22,12 @@ fn exercise(source: &str) {
         let _ = d.render("x.foil", source);
     }
     let mut left = source.len() + 1;
-    for node in result.ast.body().chain(result.ast.style()) {
+    for node in result
+        .ast
+        .body()
+        .chain(result.ast.style())
+        .chain(result.ast.global_style())
+    {
         walk(&result.ast, node, source, &mut left);
     }
 }
@@ -76,7 +81,10 @@ fn truncated_sources() {
 
 #[test]
 fn mutated_sources() {
-    const PIECES: [&str; 42] = [
+    const PIECES: [&str; 45] = [
+        "@markdown \"a.md\"\n",
+        "@pages a from \"pages\"\n",
+        "@style global\n",
         "{a.b}",
         "@for a in b\n",
         "@if a\n",

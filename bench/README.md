@@ -4,7 +4,9 @@
 
 `cargo bench -p hotfoil` measures the time from saving a page to the reload event arriving, through the real binary, file watcher and socket. It includes the 5 ms debounce.
 
-Phase 2 adds the comparison with Hugo and Zola.
+`bench/compare/run.py` builds the same blog with HotFoil, Hugo and Zola. It writes the content in each tool's own format and stops if any page differs in text, elements or links. The [Compare workflow](../.github/workflows/compare.yml) runs it with pinned versions on a GitHub runner.
+
+Cold means that the output directory and the tool's caches were deleted before each run.
 
 Published comparisons of static site generators contradict each other, and content, versions and caching often differ between them. Ours follow these rules:
 

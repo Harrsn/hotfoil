@@ -11,13 +11,15 @@
 mod check;
 mod css;
 mod data;
+mod escape;
 mod html;
 mod library;
+mod markdown;
 mod report;
 
 use hotfoil_syntax::Diagnostic;
 
-pub use library::{Library, Site};
+pub use library::{Dependencies, Library, Site};
 pub use report::Problem;
 
 /// The most HTML that one page can expand to. Components that call each other
@@ -32,7 +34,26 @@ pub struct Page {
     pub html: String,
 }
 
-/// Compiles one page that uses no components or data files.
+/// The address of a page, from its path in the site directory.
+///
+/// Pages are `.foil` files directly in the site directory, and `.foil` and
+/// `.md` files anywhere in `pages/`. An `index` stands for its directory.
+#[must_use]
+pub fn page_url(path: &str) -> String {
+    let path = path.strip_prefix("pages/").unwrap_or(path);
+    let stem = path
+        .strip_suffix(".foil")
+        .or_else(|| path.strip_suffix(".md"))
+        .unwrap_or(path);
+    let stem = match stem.strip_suffix("index") {
+        Some("") => "",
+        Some(directory) => directory.strip_suffix('/').unwrap_or(stem),
+        None => stem,
+    };
+    format!("/{stem}")
+}
+
+/// Compiles one page that uses no other files.
 ///
 /// # Errors
 ///
@@ -52,4 +73,24 @@ pub fn compile(source: &str) -> Result<Page, Vec<Diagnostic>> {
             html: pages.into_iter().map(|page| page.html).collect(),
         })
         .map_err(|problems| problems.into_iter().map(|p| p.diagnostic).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::page_url;
+
+    #[test]
+    fn page_urls() {
+        for (path, url) in [
+            ("index.foil", "/"),
+            ("about.foil", "/about"),
+            ("pages/index.md", "/"),
+            ("pages/blog/index.foil", "/blog"),
+            ("pages/blog/first.md", "/blog/first"),
+            ("pages/blog/v1.2.md", "/blog/v1.2"),
+            ("pages/reindex.md", "/reindex"),
+        ] {
+            assert_eq!(page_url(path), url);
+        }
+    }
 }

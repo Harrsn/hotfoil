@@ -31,7 +31,7 @@ Later crates are created when their phase starts. Dependencies point one way: `h
 ## Compiler
 
 1. **Parse.** A hand-written, single-pass lexer and recursive-descent parser. AST nodes live in one `Vec`, refer to each other by `u32` index and borrow their text from the source. Nothing is copied until output.
-2. **Resolve and check.** The caller reads files and adds them to a `Library`, which says what is still missing. Then each file is checked once, however many pages use it: elements, attributes, props, component calls and theme tokens. Fields are checked against everything the data files have. Its CSS is finished here too. The dependency graph comes later in Phase 2.
+2. **Resolve and check.** The caller reads files and adds them to a `Library`, which says what is still missing. Then each file is checked once, however many pages use it: elements, attributes, props, component calls and theme tokens. Fields are checked against everything the data files have. Its CSS is finished here too.
 3. **Lower.** Fill in components, loops and conditions. Subtrees with no dynamic parts fold into a single string, so a loop body is mostly `memcpy`.
 4. **Emit.** Append to one preallocated buffer. Escaping happens here and only here, by context: text, attribute, URL or CSS.
 
@@ -39,7 +39,7 @@ Lowering and emitting are one walk over checked files, which fills in components
 
 **Scoping.** A page's own CSS is already isolated because the page is its own document. Component classes get a short suffix at compile time, a hash of the component's path, which costs nothing in the browser. See [ADR 0004](docs/adr/0004-components.md).
 
-**Parallelism and incrementality** (Phase 2). Pages compile independently across cores. A cache key is the hash of a page's inputs, its transitive dependencies and the compiler version. A change recompiles only the pages that reach it in the dependency graph.
+**Parallelism and incrementality.** Pages are split over the available cores, and each thread reads, checks and writes its share. A finished page is kept with the list of files it was made from, and compiled again only if one of them has changed. See [ADR 0006](docs/adr/0006-pages.md).
 
 **Errors** are values with spans. The parser recovers at the next line of equal or lower indentation, so one run reports every error.
 

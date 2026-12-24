@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use std::{fs, io};
 
-use crate::project::{PUBLIC, Project, count};
+use crate::project::{Builder, PUBLIC, Project, count};
 use crate::say;
 
 /// Marks a directory as output, so that replacing it cannot delete anything
@@ -20,7 +20,7 @@ pub(crate) fn run(dir: &Path, out: &Path) -> Result<(), String> {
         .map_err(|error| format!("error: cannot use {} as output: {error}", out.display()))?;
     check(&source, &target).map_err(|why| format!("error: {} {why}", out.display()))?;
 
-    let project = Project::load(&source, &mut Vec::new())?;
+    let project = Builder::new(source).build(&[], &mut Vec::new())?;
     write(&project, &target)
         .map_err(|error| format!("error: cannot write {}: {error}", out.display()))?;
     say(&format!(
@@ -88,8 +88,8 @@ fn write(project: &Project, target: &Path) -> io::Result<()> {
     };
     let new = Temporary::create(sibling("new"))?;
     for page in &project.pages {
-        put(&new.0.join(&page.output), |path| {
-            fs::write(path, &page.html)
+        put(&new.0.join(page.output()), |path| {
+            fs::write(path, page.html.as_bytes())
         })?;
     }
     for file in &project.files {

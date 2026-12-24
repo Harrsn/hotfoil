@@ -12,7 +12,7 @@ Workspace, CI, language spec, golden files, decision records.
 
 **Exit:** both golden fixtures match byte for byte; `examples/hello` reloads on save; a 10 KB page compiles in under 1 ms on the CI runner.
 
-## Phase 2: Real sites
+## Phase 2: Real sites (done)
 
 Components, slots, data files, loops, conditions, Markdown, scoped CSS, multi-page sites, dependency graph, parallel builds.
 
