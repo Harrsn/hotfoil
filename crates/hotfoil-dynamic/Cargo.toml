@@ -1,0 +1,31 @@
+[package]
+name = "hotfoil-dynamic"
+description = "Optional forms and functions for HotFoil sites"
+version.workspace = true
+edition.workspace = true
+# Higher than the rest because of wasmtime.
+rust-version = "1.95"
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+# Stores what visitors send in SQLite.
+forms = ["dep:rusqlite", "dep:serde_json"]
+# Runs WebAssembly modules.
+functions = ["dep:wasmtime", "dep:wasmtime-wasi"]
+
+[dependencies]
+hotfoil-server.workspace = true
+hyper.workspace = true
+rusqlite = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tokio.workspace = true
+wasmtime = { workspace = true, optional = true }
+wasmtime-wasi = { workspace = true, optional = true }
+
+[dev-dependencies]
+wat.workspace = true
+
+[lints]
+workspace = true

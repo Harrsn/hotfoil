@@ -14,6 +14,7 @@ authors = ["Harrison Korodi"]
 hotfoil-syntax = { path = "crates/hotfoil-syntax", version = "0.0.1" }
 hotfoil-compiler = { path = "crates/hotfoil-compiler", version = "0.0.1" }
 hotfoil-assets = { path = "crates/hotfoil-assets", version = "0.0.1" }
+hotfoil-dynamic = { path = "crates/hotfoil-dynamic", version = "0.0.1" }
 hotfoil-deploy = { path = "crates/hotfoil-deploy", version = "0.0.1" }
 hotfoil-server = { path = "crates/hotfoil-server", version = "0.0.1" }
 
@@ -23,6 +24,9 @@ blake3 = { version = "1.8.9", default-features = false, features = ["std", "pure
 brotli = { version = "9.1.6", default-features = false, features = ["std"] }
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+# HTTP/3. Its version says how finished it is: see ADR 0010.
+h3 = "=0.0.9"
+h3-quinn = "=0.0.12"
 http-body-util = { version = "0.1.5", default-features = false, features = ["channel"] }
 hyper = { version = "1.13", default-features = false, features = ["client", "http1", "http2", "server"] }
 hyper-rustls = { version = "0.27.11", default-features = false, features = ["aws-lc-rs", "http1", "http2", "rustls-platform-verifier", "tls12"] }
@@ -32,8 +36,11 @@ instant-acme = { version = "0.8.6", default-features = false, features = ["aws-l
 moxcms = "0.8.2"
 notify = "9.0"
 pulldown-cmark = { version = "0.13.6", default-features = false }
+quinn = { version = "0.11.12", default-features = false, features = ["bloom", "runtime-tokio", "rustls-aws-lc-rs"] }
 # Without `asm`, because that needs NASM to build and saves only a third.
 ravif = { version = "0.13.0", default-features = false }
+# With its own SQLite, because the one of the system can be old or missing.
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -41,8 +48,13 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_
 toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
 tokio = { version = "1.55", default-features = false, features = ["fs", "io-util", "net", "macros", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 
+# A version with long-term support: only those get security fixes for long.
+wasmtime = { version = "48.0.12", default-features = false, features = ["cranelift", "runtime", "std"] }
+wasmtime-wasi = { version = "48.0.12", default-features = false, features = ["p1"] }
+
 # Development only. Plots and parallel analysis are off to keep the build small.
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+wat = "1"
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 [workspace.lints.rust]
@@ -60,6 +72,52 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 # Unwinding stays on: a panic in one request must not take the server down.
+
+# These run once or rarely, so small matters more than fast.
+[profile.release.package.clap_builder]
+opt-level = "s"
+
+[profile.release.package.clap_lex]
+opt-level = "s"
+
+[profile.release.package.instant-acme]
+opt-level = "s"
+
+[profile.release.package.notify]
+opt-level = "s"
+
+[profile.release.package.rcgen]
+opt-level = "s"
+
+[profile.release.package.serde_json]
+opt-level = "s"
+
+[profile.release.package.time]
+opt-level = "s"
+
+[profile.release.package.toml]
+opt-level = "s"
+
+[profile.release.package.toml_parser]
+opt-level = "s"
+
+[profile.release.package.winnow]
+opt-level = "s"
+
+[profile.release.package.yasna]
+opt-level = "s"
+
+[profile.release.package.pem]
+opt-level = "s"
+
+[profile.release.package.webpki-root-certs]
+opt-level = "s"
+
+[profile.release.package.rustls-native-certs]
+opt-level = "s"
+
+[profile.release.package.rustls-platform-verifier]
+opt-level = "s"
 
 # Without this, the tests that encode an image take a minute.
 [profile.dev.package."*"]

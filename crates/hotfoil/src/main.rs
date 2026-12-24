@@ -5,6 +5,8 @@ mod catalog;
 mod config;
 mod deploy;
 mod dev;
+mod dynamic;
+mod lsp;
 mod parallel;
 mod project;
 mod serve;
@@ -79,8 +81,16 @@ enum Command {
         #[command(flatten)]
         target: TargetArguments,
     },
+    /// Answer an editor, over standard input and output
+    Lsp,
     /// Show the public key for deploying, and make one if there is none
     Key,
+    /// Print what visitors sent with forms, as JSON
+    #[cfg(feature = "forms")]
+    Submissions {
+        /// The `database` in the configuration of the server
+        database: PathBuf,
+    },
 }
 
 #[derive(clap::Args)]
@@ -114,6 +124,9 @@ fn main() -> ExitCode {
         Command::Rollback { target, release } => deploy::roll_back(&target.into(), release),
         Command::Releases { target } => deploy::releases(&target.into()),
         Command::Key => deploy::key(),
+        Command::Lsp => lsp::run(),
+        #[cfg(feature = "forms")]
+        Command::Submissions { database } => dynamic::submissions(&database),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

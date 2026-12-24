@@ -36,13 +36,13 @@ Content-addressed store, `hotfoil deploy`, `hotfoil rollback`, previews, garbage
 
 **Exit:** deploying and rolling back repeatedly under load drops zero requests; killing the server at any step leaves a valid site.
 
-## Phase 6: HTTP/3
+## Phase 6: HTTP/3 (done, except for a check on a public domain)
 
 QUIC listener, `Alt-Svc`, interop tests. This comes late on purpose: see [ADR 0001](docs/adr/0001-rust.md).
 
 **Exit:** current Chrome, Firefox and Safari use HTTP/3; blocking UDP falls back to HTTP/2 cleanly.
 
-## Phase 7: Dynamic features
+## Phase 7: Dynamic features (done)
 
 SQLite-backed form handling, then WebAssembly functions. Both optional.
 
@@ -50,7 +50,12 @@ SQLite-backed form handling, then WebAssembly functions. Both optional.
 
 ## 1.0
 
-Frozen language with a compatibility promise, fuzzed parsers, external security review, editor support (tree-sitter grammar and language server).
+- [x] Fuzzed parsers
+- [x] Editor support: a language server, a tree-sitter grammar and an extension for VS Code
+- [ ] The 24-hour load test of Phase 4, and a check of HTTP/3 in browsers on a public domain
+- [ ] Some real sites built with it, since the language can only be frozen after that
+- [ ] Frozen language with a compatibility promise
+- [ ] External security review
 
 ## Not planned
 

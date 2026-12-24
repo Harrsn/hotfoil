@@ -2,7 +2,7 @@
 
 `hotfoil serve` shows a build on your own machine, at `http://127.0.0.1:4601/`.
 
-`hotfoil serve --config server.toml` runs a public server. It speaks HTTP/1.1 and HTTP/2, gets its own certificates, and serves any number of sites.
+`hotfoil serve --config server.toml` runs a public server. It speaks HTTP/1.1, HTTP/2 and optionally HTTP/3, gets its own certificates, and serves any number of sites.
 
 ## Configuration
 
@@ -27,6 +27,8 @@ Paths are relative to the file. A key that does not exist is an error.
 |---|---|---|
 | `http` | `"[::]:80"` | On Linux and macOS, `[::]` is all IPv6 and IPv4 addresses |
 | `https` | `"[::]:443"` | Used only if a site has HTTPS |
+| `http3` | `false` | HTTP/3 as well, at the same port as `https`. Open that port for UDP too |
+| `trusted_proxies` | none | Addresses of servers [in front of this one](#behind-another-server) |
 | `metrics` | none | Prometheus metrics at `/metrics`. Do not make this public |
 
 ### `[acme]`
@@ -118,6 +120,66 @@ done
 
 If the build has an error, `git push` shows it and the site stays as it was.
 
+## Forms
+
+The usual build has no forms and no functions. To add them:
+
+```sh
+cargo install --path crates/hotfoil --features forms,functions
+```
+
+```toml
+[[site.forms]]
+path = "/contact"                 # the `action` of the form
+then = "/thanks"                  # where visitors go after that
+database = "/var/lib/hotfoil/forms.db"
+required = ["email"]              # fields that cannot be empty
+trap = "website"                  # a field that only bots fill in
+```
+
+```foil
+form action=/contact method=post
+  label "Email"
+    input name=email type=email required
+  label "Message"
+    textarea name=message
+  input.trap name=website tabindex=-1 autocomplete=off
+  button "Send"
+```
+
+Hide the trap with CSS. `hotfoil submissions /var/lib/hotfoil/forms.db` prints what came in, as one JSON object on each line. Forms cannot have files. Submissions are personal data, so delete them when they have served their purpose.
+
+## Functions
+
+```toml
+[[site.functions]]
+path = "/api/hello"
+module = "hello.wasm"
+timeout_ms = 1000                 # the default
+memory_mb = 64                    # the default
+max_body_kb = 1024                # the default
+env = { GREETING = "Hello" }
+```
+
+A function is a program for `wasm32-wasip1` that speaks CGI. In Rust:
+
+```rust
+use std::env::var;
+
+fn main() {
+    let greeting = var("GREETING").unwrap_or_default();
+    println!("Content-Type: text/plain\n");
+    println!("{greeting}! You asked for {}.", var("QUERY_STRING").unwrap_or_default());
+}
+```
+
+```sh
+rustup target add wasm32-wasip1
+rustc --target wasm32-wasip1 -O hello.rs
+```
+
+The request is in the variables of CGI (`REQUEST_METHOD`, `QUERY_STRING`, `HTTP_COOKIE` and so on), and its body is standard input. A `Status: 404` line sets the status. Standard error goes to the log. A function has no files and no network, and starts anew for each request.
+
 ## With systemd
 
 ```ini
@@ -154,6 +216,7 @@ Give the site `https = false` and set `http` to a local address:
 ```toml
 [listen]
 http = "127.0.0.1:8080"
+trusted_proxies = ["127.0.0.1"]
 
 [[site]]
 hosts = ["example.com"]
@@ -161,7 +224,15 @@ root = "/srv/example/dist"
 https = false
 ```
 
-The other server has to pass on the original `Host`. The log then shows its address as the client, because HotFoil does not trust `X-Forwarded-For`.
+The other server has to pass on the original `Host`, and set `X-Forwarded-For` and `X-Forwarded-Proto`. Caddy does all of that by itself:
+
+```text
+example.com {
+	reverse_proxy 127.0.0.1:8080
+}
+```
+
+Without `trusted_proxies`, HotFoil does not believe those headers, because anyone can send them. Redirects then lead to `http://`, forms are refused, and the log shows the other server as the client.
 
 ## Logs
 
@@ -176,4 +247,4 @@ One JSON object per line on standard output, for requests and for events:
 
 ## Limits
 
-10,000 connections, 256 from one address, 128 requests at once on an HTTP/2 connection, 32 KB of headers. A connection is closed when nothing happens on it for 75 seconds.
+10,000 connections, 256 from one address, 128 requests at once on an HTTP/2 or HTTP/3 connection, 32 KB of headers. A connection is closed when nothing happens on it for 75 seconds.

@@ -9,12 +9,15 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+h3.workspace = true
+h3-quinn.workspace = true
 hotfoil-deploy.workspace = true
 blake3.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 instant-acme.workspace = true
+quinn.workspace = true
 rustls.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

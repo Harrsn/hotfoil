@@ -131,6 +131,12 @@ pub(crate) fn closest_tag(tag: &str) -> Option<&'static str> {
     closest(tag, TAGS)
 }
 
+/// Every standard HTML element, sorted.
+#[must_use]
+pub fn elements() -> &'static [&'static str] {
+    TAGS
+}
+
 /// Whether `name` is a standard HTML element.
 #[must_use]
 pub fn is_element(name: &str) -> bool {

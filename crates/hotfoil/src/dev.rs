@@ -88,7 +88,10 @@ fn build(builder: &mut Builder, changed: &[PathBuf], used: &mut Vec<PathBuf>) ->
             let summary = Summary::Compiled(format!("Compiled {pages} in {took:.1} ms"));
             (site, summary)
         }
-        Err(report) => (Site::failed(report.clone()), Summary::Failed(report)),
+        Err(problems) => {
+            let report = problems.to_string();
+            (Site::failed(report.clone()), Summary::Failed(report))
+        }
     }
 }
 

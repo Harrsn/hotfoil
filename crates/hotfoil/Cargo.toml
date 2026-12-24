@@ -8,11 +8,17 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+# Both are off, so that a server for plain sites stays small.
+forms = ["dep:hotfoil-dynamic", "hotfoil-dynamic/forms"]
+functions = ["dep:hotfoil-dynamic", "hotfoil-dynamic/functions"]
+
 [dependencies]
 clap.workspace = true
 hotfoil-assets.workspace = true
 hotfoil-compiler.workspace = true
 hotfoil-deploy.workspace = true
+hotfoil-dynamic = { workspace = true, optional = true }
 hotfoil-server.workspace = true
 hotfoil-syntax.workspace = true
 http-body-util.workspace = true

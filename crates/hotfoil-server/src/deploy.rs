@@ -372,25 +372,31 @@ async fn read_body<B>(request: &mut Request<B>, hash: Hash, limit: usize) -> Res
 where
     B: HttpBody<Data = Bytes> + Unpin,
 {
-    let mut body = Vec::new();
-    let too_much = || {
-        let message = "the request is too large or was cut off";
-        Refusal(StatusCode::BAD_REQUEST, message.into())
-    };
-    while let Some(frame) = request.body_mut().frame().await {
-        let frame = frame.map_err(|_| too_much())?;
-        if let Ok(part) = frame.into_data() {
-            if body.len() + part.len() > limit {
-                return Err(too_much());
+    match read_limited(request.body_mut(), limit).await {
+        Some(body) if Hash::of(&body) == hash => Ok(body),
+        Some(_) => Err(StoreError::WrongHash.into()),
+        None => Err(Refusal(
+            StatusCode::BAD_REQUEST,
+            "the request is too large or was cut off".into(),
+        )),
+    }
+}
+
+/// Reads all of a body, or returns `None` if it is too large or cut off.
+pub(crate) async fn read_limited<B>(body: &mut B, limit: usize) -> Option<Bytes>
+where
+    B: HttpBody<Data = Bytes> + Unpin,
+{
+    let mut whole = Vec::new();
+    while let Some(frame) = body.frame().await {
+        if let Ok(part) = frame.ok()?.into_data() {
+            if whole.len() + part.len() > limit {
+                return None;
             }
-            body.extend_from_slice(&part);
+            whole.extend_from_slice(&part);
         }
     }
-    if Hash::of(&body) == hash {
-        Ok(body.into())
-    } else {
-        Err(StoreError::WrongHash.into())
-    }
+    Some(whole.into())
 }
 
 async fn store_blob<B>(

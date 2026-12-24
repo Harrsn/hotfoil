@@ -1,0 +1,12 @@
+{
+  "comments": { "lineComment": "//" },
+  "brackets": [["{", "}"], ["(", ")"], ["[", "]"]],
+  "autoClosingPairs": [
+    ["{", "}"],
+    ["(", ")"],
+    ["[", "]"],
+    { "open": "\"", "close": "\"", "notIn": ["string", "comment"] }
+  ],
+  "wordPattern": "[@$]?[A-Za-z0-9_-]+",
+  "folding": { "offSide": true }
+}

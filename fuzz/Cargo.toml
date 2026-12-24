@@ -1,0 +1,39 @@
+[package]
+name = "hotfoil-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+hotfoil-assets = { path = "../crates/hotfoil-assets" }
+hotfoil-compiler = { path = "../crates/hotfoil-compiler" }
+hotfoil-deploy = { path = "../crates/hotfoil-deploy" }
+hotfoil-syntax = { path = "../crates/hotfoil-syntax" }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "site"
+path = "targets/site.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "image"
+path = "targets/image.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifest"
+path = "targets/manifest.rs"
+test = false
+doc = false
+bench = false
+
+# Needs a nightly compiler, so it is not part of the main workspace.
+[workspace]

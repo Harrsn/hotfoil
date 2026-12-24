@@ -1,0 +1,43 @@
+{
+  "name": "foil",
+  "displayName": "HotFoil",
+  "description": "Colors, errors while you type, and completion for .foil files",
+  "version": "0.0.1",
+  "publisher": "harrsn",
+  "license": "MIT OR Apache-2.0",
+  "repository": { "type": "git", "url": "https://github.com/Harrsn/hotfoil" },
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": ["workspaceContains:**/*.foil"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "foil",
+        "aliases": ["HotFoil", "foil"],
+        "extensions": [".foil"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [{ "language": "foil", "scopeName": "source.foil", "path": "./syntaxes/foil.tmLanguage.json" }],
+    "configuration": {
+      "title": "HotFoil",
+      "properties": {
+        "hotfoil.path": {
+          "type": "string",
+          "default": "hotfoil",
+          "scope": "machine",
+          "description": "The hotfoil program, if it is not in the PATH"
+        }
+      }
+    },
+    "configurationDefaults": { "[foil]": { "editor.tabSize": 2, "editor.insertSpaces": true } }
+  },
+  "scripts": { "test": "node test.js", "package": "vsce package" },
+  "dependencies": { "vscode-languageclient": "^9.0.1" },
+  "devDependencies": {
+    "@vscode/vsce": "^3.6.0",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.2.0"
+  }
+}

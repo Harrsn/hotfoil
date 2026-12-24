@@ -1,0 +1,47 @@
+name: Fuzz
+
+# Feeds the parsers random input for a while, starting from what it learned
+# the last time.
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths: [fuzz/**, .github/workflows/fuzz.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [site, image, manifest]
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo install cargo-fuzz --locked
+      - uses: actions/cache@v5
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: corpus-${{ matrix.target }}-
+      - name: Start from the examples
+        run: |
+          mkdir -p fuzz/corpus/site fuzz/corpus/image fuzz/corpus/manifest
+          i=0
+          find crates/*/tests examples -name '*.foil' | while read -r file; do
+            i=$((i + 1)); cp "$file" "fuzz/corpus/site/example-$i"
+          done
+      - name: Fuzz
+        run: |
+          minutes=${{ github.event_name == 'pull_request' && 2 || 30 }}
+          dictionary=$([ ${{ matrix.target }} = site ] && echo -dict=fuzz/words.dict || true)
+          cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=$((minutes * 60)) -max_len=6000 $dictionary
+      - if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: crash-${{ matrix.target }}
+          path: fuzz/artifacts

@@ -17,6 +17,7 @@ use hyper::{Request, Response, StatusCode, Version};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use hyper_util::server::graceful::{GracefulShutdown, Watcher};
+use quinn::Endpoint;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
@@ -24,6 +25,8 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::acme::{self, Acme, CHALLENGE, Challenges};
 use crate::deploy::{self, DEPLOY, Deployable, Live, Nonces, PREVIEW, Stage};
+use crate::dynamic::{DynamicRequest, DynamicRoute};
+use crate::http3;
 use crate::idle::Idle;
 use crate::log::{Level, Line, Log};
 use crate::metrics::Metrics;
@@ -34,12 +37,12 @@ use crate::tls::{Certificate, Certificates, server_config};
 const MAX_CONNECTIONS: usize = 10_000;
 /// From one address. High enough for many people behind one router.
 const MAX_PER_CLIENT: usize = 256;
-const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long nothing can happen on a connection before it is closed.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
-const MAX_HEADER_BYTES: u32 = 32 * 1024;
-const MAX_STREAMS: u32 = 128;
+pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
+pub(crate) const MAX_HEADER_BYTES: u32 = 32 * 1024;
+pub(crate) const MAX_STREAMS: u32 = 128;
 
 /// What the server listens on and where certificates come from. Only the
 /// sites can change while it runs.
@@ -49,8 +52,13 @@ pub struct ServerConfig {
     pub http: Option<SocketAddr>,
     /// For HTTPS.
     pub https: Option<SocketAddr>,
+    /// Whether to offer HTTP/3 at the same address and port as HTTPS.
+    pub http3: bool,
     /// For metrics. This should not be reachable from outside.
     pub metrics: Option<SocketAddr>,
+    /// Servers in front of this one, whose `X-Forwarded-For` and
+    /// `X-Forwarded-Proto` are believed. Anyone else could write anything there.
+    pub proxies: Vec<IpAddr>,
     /// Needed if a site uses [`Tls::Acme`].
     pub acme: Option<Acme>,
 }
@@ -65,6 +73,8 @@ pub struct Host {
     pub source: Source,
     /// Applied in order to addresses that do not exist.
     pub redirects: Vec<Redirect>,
+    /// Addresses that are answered by code. They win over files.
+    pub dynamic: Vec<DynamicRoute>,
     /// Headers for every response. One without a value removes a default.
     pub headers: Vec<(HeaderName, Option<HeaderValue>)>,
     /// Whether to use HTTPS.
@@ -101,6 +111,7 @@ struct Site {
     /// The main name, or `None` if any will do.
     name: Option<String>,
     source: Served,
+    dynamic: HashMap<String, DynamicRoute>,
     redirects: Vec<Redirect>,
     headers: HeaderMap,
     is_secure: bool,
@@ -129,13 +140,14 @@ struct Sites {
 }
 
 /// What all connections share.
-struct Shared {
+pub(crate) struct Shared {
     sites: RwLock<Arc<Sites>>,
     certificates: Arc<Certificates>,
     challenges: Arc<Challenges>,
     metrics: Metrics,
     log: Log,
     clients: Mutex<HashMap<IpAddr, usize>>,
+    proxies: Vec<IpAddr>,
     /// By directory. Kept while the configuration changes around them.
     stages: Mutex<HashMap<PathBuf, Arc<Stage>>>,
     nonces: Nonces,
@@ -144,13 +156,17 @@ struct Shared {
     managed: Option<watch::Sender<Vec<Vec<String>>>>,
     /// What to put after the name in an `https://` URL.
     https_port: Option<u16>,
+    /// Tells clients of the other versions about HTTP/3.
+    alt_svc: Option<HeaderValue>,
 }
 
 /// A server that has bound its addresses.
 pub struct Server {
     http: Option<TcpListener>,
     https: Option<TcpListener>,
+    http3: Option<Endpoint>,
     metrics: Option<TcpListener>,
+    tls: rustls::ServerConfig,
     acme: Option<Acme>,
     shared: Arc<Shared>,
 }
@@ -221,7 +237,20 @@ impl Server {
         let http = listen(config.http).await?;
         let https = listen(config.https.filter(|_| is_secure)).await?;
         let metrics = listen(config.metrics).await?;
-        let https_port = https.as_ref().map(TcpListener::local_addr).transpose()?;
+        let https_address = https.as_ref().map(TcpListener::local_addr).transpose()?;
+        let https_port = https_address.map(|address| address.port());
+        let tls = server_config(Arc::clone(&certificates))?;
+        let http3 = match https_address {
+            Some(address) if config.http3 => Some(http3::bind(address, &tls)?),
+            _ => None,
+        };
+        let alt_svc = match (&http3, https_port) {
+            (Some(_), Some(port)) => {
+                let value = format!("h3=\":{port}\"; ma=86400");
+                Some(HeaderValue::from_str(&value).map_err(io::Error::other)?)
+            }
+            _ => None,
+        };
         let stages = Mutex::default();
         let shared = Arc::new(Shared {
             sites: RwLock::new(Arc::new(Sites::new(hosts, &stages)?)),
@@ -230,15 +259,19 @@ impl Server {
             metrics: Metrics::default(),
             log,
             clients: Mutex::default(),
+            proxies: config.proxies,
             stages,
             nonces: Nonces::default(),
             managed,
-            https_port: https_port.map(|address| address.port()),
+            https_port,
+            alt_svc,
         });
         Ok(Self {
             http,
             https,
+            http3,
             metrics,
+            tls,
             acme: config.acme,
             shared,
         })
@@ -259,11 +292,7 @@ impl Server {
 
     /// Serves until `stop` completes. Then takes no new connections and waits
     /// up to `grace` for requests to finish.
-    ///
-    /// # Errors
-    ///
-    /// Fails if TLS cannot be set up.
-    pub async fn run(self, stop: impl Future<Output = ()>, grace: Duration) -> io::Result<()> {
+    pub async fn run(self, stop: impl Future<Output = ()>, grace: Duration) {
         let shared = self.shared;
         let graceful = Arc::new(GracefulShutdown::new());
         let (stopping, stopped) = watch::channel(false);
@@ -281,8 +310,7 @@ impl Server {
         if let Some(listener) = self.metrics {
             tasks.push(tokio::spawn(serve_metrics(listener, Arc::clone(&shared))));
         }
-        let tls = server_config(Arc::clone(&shared.certificates))?;
-        let tls = TlsAcceptor::from(Arc::new(tls));
+        let tls = TlsAcceptor::from(Arc::new(self.tls));
         let mut accepting = Vec::new();
         for (listener, tls) in [(self.http, None), (self.https, Some(tls))] {
             let Some(listener) = listener else {
@@ -298,17 +326,31 @@ impl Server {
             )));
         }
 
+        let http3 = self.http3.map(|endpoint| {
+            tokio::spawn(http3::run(
+                endpoint,
+                Arc::clone(&shared),
+                Arc::clone(&slots),
+                stopped.clone(),
+            ))
+        });
+
         stop.await;
         shared.log.event(Level::Info, "stopping");
         let _ = stopping.send(true);
         for task in accepting {
             let _ = task.await;
         }
-        // The listeners held the other references, and they are done.
-        let in_time = match Arc::try_unwrap(graceful) {
-            Ok(graceful) => tokio::time::timeout(grace, graceful.shutdown()).await,
-            Err(_) => Ok(()),
+        let finish = async {
+            // The listeners held the other references, and they are done.
+            if let Ok(graceful) = Arc::try_unwrap(graceful) {
+                graceful.shutdown().await;
+            }
+            if let Some(http3) = http3 {
+                let _ = http3.await;
+            }
         };
+        let in_time = tokio::time::timeout(grace, finish).await;
         for task in tasks {
             task.abort();
         }
@@ -317,7 +359,6 @@ impl Server {
             Err(_) => "stopped with connections still open",
         };
         shared.log.event(Level::Info, message);
-        Ok(())
     }
 }
 
@@ -384,6 +425,11 @@ impl Sites {
             let site = Arc::new(Site {
                 name: host.names.first().cloned(),
                 source,
+                dynamic: host
+                    .dynamic
+                    .into_iter()
+                    .map(|route| (route.path.clone(), route))
+                    .collect(),
                 redirects: host.redirects,
                 headers: headers(is_secure, host.headers),
                 is_secure,
@@ -439,14 +485,14 @@ fn headers(is_secure: bool, own: Vec<(HeaderName, Option<HeaderValue>)>) -> Head
 }
 
 /// Counts a connection for as long as it is alive.
-struct Client {
-    shared: Arc<Shared>,
+pub(crate) struct Client {
+    pub(crate) shared: Arc<Shared>,
     address: IpAddr,
 }
 
 impl Client {
     /// Returns `None` if this client has too many already.
-    fn admit(shared: &Arc<Shared>, address: IpAddr) -> Option<Self> {
+    pub(crate) fn admit(shared: &Arc<Shared>, address: IpAddr) -> Option<Self> {
         // One home usually has a whole /64.
         let address = match address.to_canonical() {
             IpAddr::V6(v6) if !v6.is_loopback() => {
@@ -459,8 +505,9 @@ impl Client {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let count = clients.entry(address).or_insert(0);
-        // A server on the same machine passes on everyone's connections.
-        if *count >= MAX_PER_CLIENT && !address.is_loopback() {
+        // A server in front of this one passes on everyone's connections.
+        let is_proxy = address.is_loopback() || shared.proxies.contains(&address);
+        if *count >= MAX_PER_CLIENT && !is_proxy {
             shared.metrics.refused.fetch_add(1, Ordering::Relaxed);
             return None;
         }
@@ -574,8 +621,27 @@ async fn serve(
     let _ = watcher.watch(connection.into_owned()).await;
 }
 
+impl Shared {
+    /// Who sent a request, and whether over HTTPS. If it came through a proxy
+    /// that is trusted, that is what the proxy says.
+    fn behind_proxy(&self, headers: &HeaderMap, peer: IpAddr, is_secure: bool) -> (IpAddr, bool) {
+        if !self.proxies.contains(&peer.to_canonical()) {
+            return (peer, is_secure);
+        }
+        let last = |name: &str| {
+            let value = headers.get_all(name).iter().next_back()?.to_str().ok()?;
+            Some(value.rsplit(',').next().unwrap_or(value).trim())
+        };
+        // Each proxy adds the address that it saw at the end. What is before
+        // that could be made up by the client.
+        let client = last("x-forwarded-for").and_then(|client| client.parse().ok());
+        let is_https = last("x-forwarded-proto").is_some_and(|p| p.eq_ignore_ascii_case("https"));
+        (client.unwrap_or(peer), is_secure || is_https)
+    }
+}
+
 /// Answers a request and keeps a record of it.
-async fn handle<B>(
+pub(crate) async fn handle<B>(
     shared: &Shared,
     request: &mut Request<B>,
     client: IpAddr,
@@ -585,9 +651,18 @@ where
     B: hyper::body::Body<Data = Bytes> + Unpin,
 {
     let started = Instant::now();
+    let (client, is_secure) = shared.behind_proxy(request.headers(), client, is_secure);
     let host = host_of(request);
-    let response = answer(shared, request, host.as_deref(), client, is_secure).await;
+    let mut response = answer(shared, request, host.as_deref(), client, is_secure).await;
     let took = started.elapsed();
+
+    if let Some(value) = &shared.alt_svc
+        && is_secure
+        && request.version() != Version::HTTP_3
+    {
+        let headers = response.headers_mut();
+        headers.insert(header::ALT_SVC, value.clone());
+    }
 
     let status = response.status().as_u16();
     let bytes = match request.method() {
@@ -667,11 +742,14 @@ where
 
     let main_name = site.name.as_deref().unwrap_or(&name);
     let use_https = site.is_secure || is_secure;
-    let origin = if use_https {
+    let origin = if site.is_secure {
         let port = match shared.https_port {
             None | Some(443) => String::new(),
             Some(port) => format!(":{port}"),
         };
+        format!("https://{main_name}{port}")
+    } else if is_secure {
+        // Another server speaks HTTPS for this one, on a port of its own.
         format!("https://{main_name}{port}")
     } else {
         format!("http://{main_name}{port}")
@@ -699,6 +777,27 @@ where
         } else {
             plain(StatusCode::FORBIDDEN, "Deploys need HTTPS.\n")
         }
+    } else if let Some(route) = site.dynamic.get(uri.path()) {
+        let request = DynamicRequest {
+            method: request.method().clone(),
+            path: uri.path().to_owned(),
+            query: uri.query().unwrap_or_default().to_owned(),
+            headers: request.headers().clone(),
+            body: match deploy::read_limited(request.body_mut(), route.max_body).await {
+                Some(body) => body,
+                None => return plain(StatusCode::PAYLOAD_TOO_LARGE, "That is too much.\n"),
+            },
+            client,
+            origin,
+        };
+        let mut answer = (route.answer)(request).await;
+        if let Some(message) = answer.log.take() {
+            let path = &route.path;
+            shared
+                .log
+                .event(Level::Error, &format!("{main_name}{path}: {message}"));
+        }
+        answer.into_response()
     } else {
         let live = site.source.live();
         if let Some(token) = uri.path().strip_prefix(PREVIEW) {

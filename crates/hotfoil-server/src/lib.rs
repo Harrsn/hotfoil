@@ -8,6 +8,8 @@ mod acme;
 mod clock;
 mod deploy;
 mod dev;
+mod dynamic;
+mod http3;
 mod idle;
 mod log;
 mod metrics;
@@ -26,6 +28,7 @@ pub fn format_time(seconds: u64) -> String {
 pub use acme::Acme;
 pub use deploy::{Deployable, authorization};
 pub use dev::{DevServer, Publisher};
+pub use dynamic::{Dynamic, DynamicRequest, DynamicResponse, DynamicRoute};
 pub use hotfoil_deploy::{PublicFile, PublicFileError, public_files};
 pub use hyper::StatusCode;
 pub use hyper::header::{HeaderName, HeaderValue};

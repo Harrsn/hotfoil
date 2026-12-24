@@ -2,7 +2,7 @@
 
 Write a page in a few indented lines. Compile it to plain HTML and CSS. Serve it and deploy it from the same binary.
 
-> **Status: pre-alpha.** You can write pages in `.foil` and Markdown, share components between them, fill them from TOML files, preview them with live reload and build them to plain files with optimized images. `hotfoil serve` runs them in production, with HTTP/2 and automatic certificates. `hotfoil deploy` uploads what changed and swaps it in at once. HTTP/3 comes next. Follow [ROADMAP.md](ROADMAP.md).
+> **Status: alpha.** Everything below works and is tested, but no real site has run on it yet, and the language can still change. [ROADMAP.md](ROADMAP.md) says what is missing for 1.0.
 
 ```foil
 @page
@@ -21,12 +21,14 @@ main
   a href=/docs "Read the docs"
 ```
 
-## Where it is going
+## What it does
 
-- **Compile** `.foil` files to HTML and CSS, with no JavaScript unless you add some.
-- **Serve** the result from memory over HTTP/1.1, HTTP/2 and HTTP/3, with automatic TLS.
-- **Optimize** images to AVIF, and precompress text.
-- **Deploy** atomically with one command, and roll back just as fast.
+- **Compile** `.foil` and Markdown to HTML and CSS, with no JavaScript unless you add some. Components, data from TOML files, and errors that say how to fix them.
+- **Preview** with live reload, and with errors in your [editor](editors) while you type.
+- **Optimize** images to AVIF in several sizes, and precompress text.
+- **Serve** from memory over HTTP/1.1, HTTP/2 and optionally HTTP/3, with automatic certificates.
+- **Deploy** what changed with one command, preview it first, and roll back just as fast.
+- **Extend**, if you need it, with forms in SQLite and WebAssembly functions. Both are left out of the usual build.
 
 It is one static binary. There is no Node, no package manager and no separate web server.
 
@@ -46,6 +48,7 @@ cargo install --path crates/hotfoil
 ```sh
 hotfoil dev examples/hello      # http://127.0.0.1:4600, reloads on save
 hotfoil build examples/hello    # writes dist/
+hotfoil serve                   # shows dist/ as visitors would see it
 ```
 
 - `index.foil` becomes `/` and `about.foil` becomes `/about`, written as `about/index.html`. More pages go in `pages/`, at any depth, in `.foil` or Markdown.
@@ -63,6 +66,8 @@ The goal is to be the fastest way to build and serve a static site. We will say 
 ## Documentation
 
 - [Language reference](docs/LANGUAGE.md)
+- [Running a server and deploying](docs/SERVER.md)
+- [Editor support](editors)
 - [Architecture](ARCHITECTURE.md)
 - [Roadmap](ROADMAP.md)
 - [Decision records](docs/adr)

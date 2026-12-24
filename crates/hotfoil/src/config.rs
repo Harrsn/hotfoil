@@ -1,7 +1,7 @@
 //! The configuration file of the production server.
 
 use std::collections::{BTreeMap, HashSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,6 +13,8 @@ use hotfoil_server::{
     StatusCode, Tls,
 };
 use serde::Deserialize;
+
+use crate::dynamic;
 
 const LETS_ENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
 
@@ -31,7 +33,9 @@ pub(crate) struct Config {
 struct Listen {
     http: SocketAddr,
     https: SocketAddr,
+    http3: bool,
     metrics: Option<SocketAddr>,
+    trusted_proxies: Vec<IpAddr>,
 }
 
 impl Default for Listen {
@@ -40,7 +44,9 @@ impl Default for Listen {
         Self {
             http: SocketAddr::from(([0; 16], 80)),
             https: SocketAddr::from(([0; 16], 443)),
+            http3: false,
             metrics: None,
+            trusted_proxies: Vec::new(),
         }
     }
 }
@@ -75,6 +81,10 @@ pub(crate) struct Site {
     headers: BTreeMap<String, String>,
     #[serde(default)]
     redirects: Vec<RedirectTable>,
+    #[serde(default)]
+    forms: Vec<dynamic::Form>,
+    #[serde(default)]
+    functions: Vec<dynamic::Function>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -107,6 +117,12 @@ pub(crate) fn read(path: &Path) -> Result<Config, String> {
         site.store.iter_mut().for_each(resolve);
         site.certificate.iter_mut().for_each(resolve);
         site.key.iter_mut().for_each(resolve);
+        site.forms
+            .iter_mut()
+            .for_each(|form| resolve(&mut form.database));
+        site.functions
+            .iter_mut()
+            .for_each(|function| resolve(&mut function.module));
     }
     if let Some(acme) = &mut config.acme {
         resolve(&mut acme.storage);
@@ -146,6 +162,7 @@ impl Config {
             }
             site.parts()?;
             site.deployable()?;
+            site.check_dynamic()?;
             let stores = self.sites.iter().filter(|other| other.store == site.store);
             if site.store.is_some() && stores.count() > 1 {
                 return Err("two sites have the same `store`".into());
@@ -158,7 +175,9 @@ impl Config {
         ServerConfig {
             http: Some(self.listen.http),
             https: Some(self.listen.https),
+            http3: self.listen.http3,
             metrics: self.listen.metrics,
+            proxies: self.listen.trusted_proxies.clone(),
             acme: self.acme.as_ref().map(|acme| Acme {
                 directory: acme.directory.as_deref().unwrap_or(LETS_ENCRYPT).to_owned(),
                 email: acme.email.clone(),
@@ -192,6 +211,8 @@ impl Site {
             key: None,
             headers: BTreeMap::new(),
             redirects: Vec::new(),
+            forms: Vec::new(),
+            functions: Vec::new(),
         }
     }
 
@@ -216,9 +237,38 @@ impl Site {
             names: self.hosts.clone(),
             source,
             redirects,
+            dynamic: dynamic::routes(&self.forms, &self.functions)?,
             headers,
             tls: self.tls(has_acme)?,
         })
+    }
+
+    fn check_dynamic(&self) -> Result<(), String> {
+        let forms = self.forms.iter().map(|form| &form.path);
+        let functions = self.functions.iter().map(|function| &function.path);
+        let mut paths = HashSet::new();
+        for path in forms.chain(functions) {
+            let valid = path.starts_with('/')
+                && !path.starts_with("/_hotfoil/")
+                && path
+                    .bytes()
+                    .all(|b| b.is_ascii_graphic() && !b"?#%".contains(&b));
+            if !valid {
+                return Err(format!("`{path}` cannot be the path of a form or function"));
+            }
+            if !paths.insert(path) {
+                return Err(format!("`{path}` belongs to two forms or functions"));
+            }
+        }
+        let is_target =
+            |to: &String| to.starts_with('/') && to.bytes().all(|b| b.is_ascii_graphic());
+        match self.forms.iter().find(|form| !is_target(&form.then)) {
+            Some(form) => Err(format!(
+                "`{}` is not a path to go to after a form",
+                form.then
+            )),
+            None => Ok(()),
+        }
     }
 
     /// How this site can be deployed, if its files come from a store.
@@ -403,11 +453,15 @@ mod tests {
             .skip(1)
             .map(|rest| rest.split("```").next().unwrap().to_owned())
             .collect();
-        assert_eq!(blocks.len(), 5);
+        assert_eq!(blocks.len(), 7);
         // The second continues the first, and the fourth is another file.
         let options = blocks.remove(1);
         blocks[0].push_str(&options);
         blocks.remove(2);
+        // These two belong to any site.
+        let functions = blocks.remove(3);
+        let forms = blocks.remove(2);
+        blocks[0].push_str(&(forms + &functions));
         blocks[1] = blocks[1].replace('…', &"0".repeat(64));
         for block in blocks {
             assert_eq!(problem(&block), "", "{block}");
@@ -445,6 +499,20 @@ mod tests {
             (
                 &format!("[acme]\naccept_terms = true\nstorage = \"s\"\n{site}"),
                 "a site with HTTPS needs `hosts`",
+            ),
+            (
+                &format!("{site}forms = [{{ path = \"a\", then = \"/\", database = \"d\" }}]"),
+                "`a` cannot be the path of a form",
+            ),
+            (
+                &format!("{site}forms = [{{ path = \"/a\", then = \"x\", database = \"d\" }}]"),
+                "`x` is not a path to go to",
+            ),
+            (
+                &format!(
+                    "{site}forms = [{{ path = \"/a\", then = \"/\", database = \"d\" }}]\nfunctions = [{{ path = \"/a\", module = \"m\" }}]"
+                ),
+                "`/a` belongs to two",
             ),
             (
                 "[[site]]\nhosts = [\"a.b\"]",

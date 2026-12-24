@@ -20,4 +20,4 @@ pub use parser::{
     MAX_DEPTH, MAX_DIAGNOSTICS, MAX_SOURCE_BYTES, ParseResult, is_source_path, parse,
 };
 pub use span::{LineCol, Span};
-pub use tags::{closest, is_element};
+pub use tags::{closest, elements, is_element};
