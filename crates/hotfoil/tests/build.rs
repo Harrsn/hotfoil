@@ -109,7 +109,7 @@ fn oversized_and_empty_sites() {
     assert_eq!(
         message.trim_end(),
         format!(
-            "error: no pages in {}",
+            "error: no pages in {}; write an index.foil there",
             dir.canonicalize().unwrap().display()
         )
     );

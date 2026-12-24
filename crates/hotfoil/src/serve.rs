@@ -15,6 +15,12 @@ const GRACE: Duration = Duration::from_secs(30);
 
 /// Serves one built site on this machine only, to see it as visitors would.
 pub(crate) fn preview(dir: &Path, port: u16) -> Result<(), String> {
+    if !dir.exists() {
+        return Err(format!(
+            "error: there is no {}; write a site there with `hotfoil build`",
+            dir.display()
+        ));
+    }
     let site = config::Site::preview(dir);
     let server = ServerConfig {
         http: Some(SocketAddr::from((Ipv4Addr::LOCALHOST, port))),
@@ -58,6 +64,8 @@ struct Reload {
     log: Log,
 }
 
+// Only a signal starts this, and Windows has none for it.
+#[cfg(unix)]
 impl Reload {
     fn run(&self, handle: &ServerHandle) {
         let result = config::read(&self.path)

@@ -454,3 +454,33 @@ fn large_data_files() {
     data += "]";
     assert_eq!(body(&data, "@for x in d\n  @if x.k7\n    \"{x.k7}\""), "7");
 }
+
+#[test]
+fn values_in_a_style_attribute_stay_in_their_property() {
+    for (value, found) in [
+        ("1px;color:red", ";"),
+        ("url('x')", "'"),
+        ("a\\\"b", "\\\""),
+        ("}", "}"),
+        ("1/*", "/"),
+        ("\\\\3b", "\\\\"),
+    ] {
+        let data = format!("d = \"{value}\"");
+        let found = found.trim_start_matches('\\');
+        let found = if found.is_empty() { "\\" } else { found };
+        assert_eq!(
+            problems(&data, "p style=\"width:{d}\""),
+            [format!(
+                "page.foil:1:16: `d` contains `{found}`, which could end this style"
+            )]
+        );
+    }
+    assert_eq!(
+        body("d = \"rgb(1 2 3 / 50%)\"", "p style=\"--c:{d}\""),
+        "<p style=\"--c:rgb(1 2 3 / 50%)\"></p>"
+    );
+    assert_eq!(
+        body("d = \"a:b;c:d\"", "p style={d}"),
+        "<p style=\"a:b;c:d\"></p>"
+    );
+}

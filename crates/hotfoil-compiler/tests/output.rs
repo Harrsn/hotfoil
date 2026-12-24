@@ -163,14 +163,14 @@ fn theme_names_in_values() {
 #[test]
 fn elements_that_cannot_be_used() {
     let document = "the compiler writes the document around your elements";
-    let page = "set `title` and `description` in `@page`";
+    let meta = "set `title` and `description` in `@page`, and put others in `@head`";
     for (tag, help) in [
         ("html", document),
         ("head", document),
         ("body", document),
         ("base", document),
-        ("title", page),
-        ("meta", page),
+        ("title", "set `title` in `@page`"),
+        ("meta", meta),
         ("style", "use `@style`"),
         ("script", "scripts are not supported yet"),
     ] {
@@ -181,6 +181,149 @@ fn elements_that_cannot_be_used() {
             )]
         );
     }
+}
+
+/// What `@head` with `source` below it adds to a page.
+#[track_caller]
+fn head(source: &str) -> String {
+    let html = html(source);
+    let start = html.find("</title>").unwrap() + "</title>".len();
+    html[start..html.find("</head>").unwrap()].to_owned()
+}
+
+#[test]
+fn text_without_quotes_is_not_lost() {
+    let help = |word: &str| {
+        format!("put text in double quotes; for an attribute without a value, write `{word}=\"\"`")
+    };
+    check(&[
+        (
+            "p hello there",
+            &format!("1:3: `hello` is not a flag | {}", help("hello")),
+        ),
+        (
+            "a.b href=/x more",
+            &format!("1:13: `more` is not a flag | {}", help("more")),
+        ),
+        (
+            "a href",
+            &format!("1:3: `href` is not a flag | {}", help("href")),
+        ),
+    ]);
+    for source in [
+        "input disabled required",
+        "video controls muted",
+        "img src=/a width=1 height=1 alt",
+        "p data-x aria-busy",
+        "my-tag open sesame",
+    ] {
+        assert_eq!(problems(source), [""; 0], "{source}");
+    }
+}
+
+#[test]
+fn attributes_that_would_run_scripts() {
+    let html = "write the document as a page of its own, and use `src`";
+    let script = "scripts are not supported yet";
+    check(&[
+        (
+            "main\n  button.a onclick=\"x()\" \"b\"",
+            &format!("2:12: `onclick` cannot be used | {script}"),
+        ),
+        (
+            "p OnLoad=x",
+            &format!("1:3: `OnLoad` cannot be used | {script}"),
+        ),
+        (
+            "p onclick",
+            &format!("1:3: `onclick` cannot be used | {script}"),
+        ),
+        (
+            "x-a onfoo=x",
+            &format!("1:5: `onfoo` cannot be used | {script}"),
+        ),
+        (
+            "iframe srcdoc=x",
+            &format!("1:8: `srcdoc` cannot be used | {html}"),
+        ),
+    ]);
+    for source in [
+        "p on=x",
+        "p on-x=1",
+        "p data-onclick=1",
+        "p content=onclick",
+    ] {
+        assert_eq!(problems(source), [""; 0]);
+    }
+}
+
+#[test]
+fn head_tags_come_before_styles_and_only_once() {
+    assert_eq!(head("p"), "");
+    assert_eq!(head("@head\np"), "");
+    let source = "\
+@style
+  p
+    margin: 0
+
+@head
+  link rel=icon href=/i.svg
+  meta name=robots content=\"a < b & \\\"c\\\"\"
+  link rel=icon href=/i.svg
+p";
+    assert_eq!(
+        head(source),
+        "<link rel=\"icon\" href=\"/i.svg\">\
+         <meta name=\"robots\" content=\"a &lt; b &amp; &quot;c&quot;\">\
+         <style>p{margin:0}</style>"
+    );
+}
+
+#[test]
+fn head_problems() {
+    let only = "it holds only `meta` and `link`, and `@if` and `@for` around them";
+    let meta = "for example `meta property=og:type content=website`";
+    let link = "for example `link rel=icon href=/favicon.svg`";
+    let headers = "set headers and redirects in the configuration of the server";
+    let cases = [
+        ("p \"x\"", format!("2:3: `p` cannot be in `@head` | {only}")),
+        ("title \"x\"", format!("2:3: `title` cannot be in `@head` | {only}")),
+        ("script src=/x.js", format!("2:3: `script` cannot be in `@head` | {only}")),
+        ("\"x\"", format!("2:4: text cannot be in `@head` | {only}")),
+        ("link", format!("2:3: `link` needs `rel` | {link}")),
+        ("link rel=icon", format!("2:3: `link` needs `href` | {link}")),
+        ("link rel=icon href", format!("2:3: `link` needs `href` | {link}")),
+        ("meta content=x", format!("2:3: `meta` needs `name` or `property` | {meta}")),
+        ("meta name=robots", format!("2:3: `meta` needs `content` | {meta}")),
+        (
+            "meta charset=latin1",
+            "2:8: `charset` cannot be set | every page is UTF-8, and says so".to_owned(),
+        ),
+        (
+            "meta http-equiv=refresh content=\"0;url=/x\"",
+            format!("2:8: `http-equiv` cannot be set | {headers}"),
+        ),
+        (
+            "meta name=Description content=x",
+            "2:8: `Description` is already there | set `description` in `@page`, or at the top of a Markdown page".to_owned(),
+        ),
+        (
+            "meta name=viewport content=x",
+            "2:8: `viewport` is already there | the compiler writes one that fits every screen".to_owned(),
+        ),
+        (
+            "link rel=x href=\"javascript:x\"",
+            "2:14: `javascript:` URLs are not allowed".to_owned(),
+        ),
+        (
+            "meta name=a content=b \"x\"",
+            "2:3: `meta` cannot have content | HTML has no closing tag for it; put the content next to it".to_owned(),
+        ),
+    ];
+    for (line, expected) in cases {
+        assert_eq!(problems(&format!("@head\n  {line}")), [expected], "{line}");
+    }
+    check(&[("@head\n@head", "2:1: a file can have only one `@head`")]);
 }
 
 #[test]
@@ -206,6 +349,7 @@ fn javascript_urls() {
         ("form action=\"\u{1}javascript:\"", "1:6"),
         ("button formaction=javascript:x", "1:8"),
         ("p \"a [b](javascript:x)\"", "1:6"),
+        ("object data=javascript:x", "1:8"),
     ] {
         assert_eq!(problems(source), [format!("{at}: {message}")]);
     }
@@ -214,7 +358,7 @@ fn javascript_urls() {
         "p title=javascript:x",
         "a href=/javascript:x",
         "a href=javascript",
-        "a href",
+        "a href=\"\"",
     ] {
         assert_eq!(problems(source), [""; 0]);
     }
