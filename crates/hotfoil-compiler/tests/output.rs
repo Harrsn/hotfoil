@@ -192,6 +192,37 @@ fn head(source: &str) -> String {
 }
 
 #[test]
+fn attributes_that_would_run_scripts() {
+    let html = "write the document as a page of its own, and use `src`";
+    let script = "scripts are not supported yet";
+    check(&[
+        (
+            "main\n  button.a onclick=\"x()\" \"b\"",
+            &format!("2:12: `onclick` cannot be used | {script}"),
+        ),
+        (
+            "p OnLoad=x",
+            &format!("1:3: `OnLoad` cannot be used | {script}"),
+        ),
+        (
+            "p onclick",
+            &format!("1:3: `onclick` cannot be used | {script}"),
+        ),
+        (
+            "x-a onfoo=x",
+            &format!("1:5: `onfoo` cannot be used | {script}"),
+        ),
+        (
+            "iframe srcdoc=x",
+            &format!("1:8: `srcdoc` cannot be used | {html}"),
+        ),
+    ]);
+    for source in ["p on", "p on-x=1", "p data-onclick=1", "p content=onclick"] {
+        assert_eq!(problems(source), [""; 0]);
+    }
+}
+
+#[test]
 fn head_tags_come_before_styles_and_only_once() {
     assert_eq!(head("p"), "");
     assert_eq!(head("@head\np"), "");
@@ -283,6 +314,7 @@ fn javascript_urls() {
         ("form action=\"\u{1}javascript:\"", "1:6"),
         ("button formaction=javascript:x", "1:8"),
         ("p \"a [b](javascript:x)\"", "1:6"),
+        ("object data=javascript:x", "1:8"),
     ] {
         assert_eq!(problems(source), [format!("{at}: {message}")]);
     }
