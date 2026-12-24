@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
@@ -86,12 +86,17 @@ struct Running {
 }
 
 fn start(hosts: Vec<Host>) -> Running {
+    start_behind(hosts, Vec::new())
+}
+
+fn start_behind(hosts: Vec<Host>, proxies: Vec<IpAddr>) -> Running {
     let any = Some(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
     let config = ServerConfig {
         http: any,
         https: any,
         http3: true,
         metrics: any,
+        proxies,
         acme: None,
     };
     let (sender, receiver) = mpsc::channel();
@@ -416,6 +421,33 @@ fn hosts_and_redirects() {
     }
     // What exists is never redirected.
     assert_eq!(get("one.example", "/about").1, "about");
+}
+
+#[test]
+fn behind_another_server() {
+    let root = directory("proxy");
+    put(&root, "about/index.html", "about");
+    let sites = || vec![host(&["a.example", "www.a.example"], &root)];
+    let forwarded = "X-Forwarded-For: 198.51.100.9\r\nX-Forwarded-For: 203.0.113.7, 192.0.2.1\r\nX-Forwarded-Proto: https\r\n";
+
+    let server = start_behind(sites(), vec![Ipv4Addr::LOCALHOST.into()]);
+    for (host, path) in [("a.example", "/about/"), ("www.a.example", "/about")] {
+        let (head, _) = get(server.http, host, path, forwarded);
+        assert_eq!(header(&head, "location"), Some("https://a.example/about"));
+    }
+    let (head, _) = get(server.http, "a.example:8443", "/about/", forwarded);
+    let expected = "https://a.example:8443/about";
+    assert_eq!(header(&head, "location"), Some(expected));
+    let (head, _) = get(server.http, "a.example", "/about/", "");
+    assert_eq!(header(&head, "location"), Some("http://a.example/about"));
+    // The last one is what the proxy saw. The others can be made up.
+    server.log.wait_for("\"client\":\"192.0.2.1\"");
+
+    // Without being trusted, all of it could be made up.
+    let server = start(sites());
+    let (head, _) = get(server.http, "a.example", "/about/", forwarded);
+    assert_eq!(header(&head, "location"), Some("http://a.example/about"));
+    server.log.wait_for("\"client\":\"127.0.0.1\"");
 }
 
 /// A certificate for `names`, as PEM: the certificate and the key.

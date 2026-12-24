@@ -1,7 +1,7 @@
 //! The configuration file of the production server.
 
 use std::collections::{BTreeMap, HashSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,6 +35,7 @@ struct Listen {
     https: SocketAddr,
     http3: bool,
     metrics: Option<SocketAddr>,
+    trusted_proxies: Vec<IpAddr>,
 }
 
 impl Default for Listen {
@@ -45,6 +46,7 @@ impl Default for Listen {
             https: SocketAddr::from(([0; 16], 443)),
             http3: false,
             metrics: None,
+            trusted_proxies: Vec::new(),
         }
     }
 }
@@ -175,6 +177,7 @@ impl Config {
             https: Some(self.listen.https),
             http3: self.listen.http3,
             metrics: self.listen.metrics,
+            proxies: self.listen.trusted_proxies.clone(),
             acme: self.acme.as_ref().map(|acme| Acme {
                 directory: acme.directory.as_deref().unwrap_or(LETS_ENCRYPT).to_owned(),
                 email: acme.email.clone(),

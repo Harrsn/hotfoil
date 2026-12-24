@@ -28,6 +28,7 @@ Paths are relative to the file. A key that does not exist is an error.
 | `http` | `"[::]:80"` | On Linux and macOS, `[::]` is all IPv6 and IPv4 addresses |
 | `https` | `"[::]:443"` | Used only if a site has HTTPS |
 | `http3` | `false` | HTTP/3 as well, at the same port as `https`. Open that port for UDP too |
+| `trusted_proxies` | none | Addresses of servers [in front of this one](#behind-another-server) |
 | `metrics` | none | Prometheus metrics at `/metrics`. Do not make this public |
 
 ### `[acme]`
@@ -215,6 +216,7 @@ Give the site `https = false` and set `http` to a local address:
 ```toml
 [listen]
 http = "127.0.0.1:8080"
+trusted_proxies = ["127.0.0.1"]
 
 [[site]]
 hosts = ["example.com"]
@@ -222,7 +224,15 @@ root = "/srv/example/dist"
 https = false
 ```
 
-The other server has to pass on the original `Host`. The log then shows its address as the client, because HotFoil does not trust `X-Forwarded-For`.
+The other server has to pass on the original `Host`, and set `X-Forwarded-For` and `X-Forwarded-Proto`. Caddy does all of that by itself:
+
+```text
+example.com {
+	reverse_proxy 127.0.0.1:8080
+}
+```
+
+Without `trusted_proxies`, HotFoil does not believe those headers, because anyone can send them. Redirects then lead to `http://`, forms are refused, and the log shows the other server as the client.
 
 ## Logs
 

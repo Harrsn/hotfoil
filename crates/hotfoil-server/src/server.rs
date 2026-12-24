@@ -56,6 +56,9 @@ pub struct ServerConfig {
     pub http3: bool,
     /// For metrics. This should not be reachable from outside.
     pub metrics: Option<SocketAddr>,
+    /// Servers in front of this one, whose `X-Forwarded-For` and
+    /// `X-Forwarded-Proto` are believed. Anyone else could write anything there.
+    pub proxies: Vec<IpAddr>,
     /// Needed if a site uses [`Tls::Acme`].
     pub acme: Option<Acme>,
 }
@@ -144,6 +147,7 @@ pub(crate) struct Shared {
     metrics: Metrics,
     log: Log,
     clients: Mutex<HashMap<IpAddr, usize>>,
+    proxies: Vec<IpAddr>,
     /// By directory. Kept while the configuration changes around them.
     stages: Mutex<HashMap<PathBuf, Arc<Stage>>>,
     nonces: Nonces,
@@ -255,6 +259,7 @@ impl Server {
             metrics: Metrics::default(),
             log,
             clients: Mutex::default(),
+            proxies: config.proxies,
             stages,
             nonces: Nonces::default(),
             managed,
@@ -500,8 +505,9 @@ impl Client {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let count = clients.entry(address).or_insert(0);
-        // A server on the same machine passes on everyone's connections.
-        if *count >= MAX_PER_CLIENT && !address.is_loopback() {
+        // A server in front of this one passes on everyone's connections.
+        let is_proxy = address.is_loopback() || shared.proxies.contains(&address);
+        if *count >= MAX_PER_CLIENT && !is_proxy {
             shared.metrics.refused.fetch_add(1, Ordering::Relaxed);
             return None;
         }
@@ -615,6 +621,25 @@ async fn serve(
     let _ = watcher.watch(connection.into_owned()).await;
 }
 
+impl Shared {
+    /// Who sent a request, and whether over HTTPS. If it came through a proxy
+    /// that is trusted, that is what the proxy says.
+    fn behind_proxy(&self, headers: &HeaderMap, peer: IpAddr, is_secure: bool) -> (IpAddr, bool) {
+        if !self.proxies.contains(&peer.to_canonical()) {
+            return (peer, is_secure);
+        }
+        let last = |name: &str| {
+            let value = headers.get_all(name).iter().next_back()?.to_str().ok()?;
+            Some(value.rsplit(',').next().unwrap_or(value).trim())
+        };
+        // Each proxy adds the address that it saw at the end. What is before
+        // that could be made up by the client.
+        let client = last("x-forwarded-for").and_then(|client| client.parse().ok());
+        let is_https = last("x-forwarded-proto").is_some_and(|p| p.eq_ignore_ascii_case("https"));
+        (client.unwrap_or(peer), is_secure || is_https)
+    }
+}
+
 /// Answers a request and keeps a record of it.
 pub(crate) async fn handle<B>(
     shared: &Shared,
@@ -626,6 +651,7 @@ where
     B: hyper::body::Body<Data = Bytes> + Unpin,
 {
     let started = Instant::now();
+    let (client, is_secure) = shared.behind_proxy(request.headers(), client, is_secure);
     let host = host_of(request);
     let mut response = answer(shared, request, host.as_deref(), client, is_secure).await;
     let took = started.elapsed();
@@ -716,11 +742,14 @@ where
 
     let main_name = site.name.as_deref().unwrap_or(&name);
     let use_https = site.is_secure || is_secure;
-    let origin = if use_https {
+    let origin = if site.is_secure {
         let port = match shared.https_port {
             None | Some(443) => String::new(),
             Some(port) => format!(":{port}"),
         };
+        format!("https://{main_name}{port}")
+    } else if is_secure {
+        // Another server speaks HTTPS for this one, on a port of its own.
         format!("https://{main_name}{port}")
     } else {
         format!("http://{main_name}{port}")
