@@ -9,6 +9,7 @@ use hotfoil_syntax::{MAX_SOURCE_BYTES, Span};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
 use crate::MAX_PAGE_BYTES;
+use crate::assets::{Assets, Images, open_picture};
 use crate::check::is_javascript;
 use crate::data::{ParsedTable, parse_table};
 use crate::escape;
@@ -24,6 +25,7 @@ pub(crate) struct MarkdownFile<'s> {
     /// The TOML at the start, or `None` if there is none or it is not valid.
     pub(crate) front: Option<ParsedTable<'s>>,
     pub(crate) html: String,
+    pub(crate) images: Images,
     /// Whether it could be read. If not, everything looks missing.
     pub(crate) parsed: bool,
     pub(crate) report: Reporter,
@@ -32,12 +34,18 @@ pub(crate) struct MarkdownFile<'s> {
 impl<'s> MarkdownFile<'s> {
     /// Reads a file. Its text is rendered only if `render_text` is set, which
     /// is most of the work and which a listing has no use for.
-    pub(crate) fn new(path: &'s str, source: &'s str, render_text: bool) -> Self {
+    pub(crate) fn new(
+        path: &'s str,
+        source: &'s str,
+        render_text: bool,
+        assets: Option<&Assets>,
+    ) -> Self {
         let mut file = Self {
             path,
             source,
             front: None,
             html: String::new(),
+            images: Images::default(),
             parsed: true,
             report: Reporter::default(),
         };
@@ -70,7 +78,8 @@ impl<'s> MarkdownFile<'s> {
             None => {}
         }
         if render_text {
-            file.html = render(&source[content..], content, &mut file.report);
+            (file.html, file.images) =
+                render(&source[content..], content, assets, &mut file.report);
         }
         file
     }
@@ -99,6 +108,10 @@ fn front_matter(source: &str) -> Option<Result<(std::ops::Range<usize>, usize), 
 struct Renderer<'a> {
     out: String,
     report: &'a mut Reporter,
+    assets: Option<&'a Assets>,
+    images: Images,
+    /// Whether the current image is in a `<picture>`.
+    in_picture: bool,
     /// Inside an image, everything is alternative text.
     alt: Option<String>,
     /// Inside a heading, where its tag ends and its text so far.
@@ -110,11 +123,19 @@ struct Renderer<'a> {
     in_head: bool,
 }
 
-fn render(source: &str, offset: usize, report: &mut Reporter) -> String {
+fn render(
+    source: &str,
+    offset: usize,
+    assets: Option<&Assets>,
+    report: &mut Reporter,
+) -> (String, Images) {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
     let mut renderer = Renderer {
         out: String::with_capacity(source.len() + source.len() / 4),
         report,
+        assets,
+        images: Images::default(),
+        in_picture: false,
         alt: None,
         heading: None,
         ids: HashMap::new(),
@@ -134,7 +155,7 @@ fn render(source: &str, offset: usize, report: &mut Reporter) -> String {
             break;
         }
     }
-    renderer.out
+    (renderer.out, renderer.images)
 }
 
 impl Renderer<'_> {
@@ -232,8 +253,7 @@ impl Renderer<'_> {
                 dest_url, title, ..
             } => {
                 self.check_url(&dest_url, span);
-                self.out.push_str("<img src=\"");
-                escape::attribute(&mut self.out, &dest_url);
+                self.image(&dest_url, span);
                 self.title(&title);
                 self.alt = Some(String::new());
             }
@@ -268,6 +288,43 @@ impl Renderer<'_> {
             }
             _ => {}
         }
+    }
+
+    /// Writes an image up to the end of its address.
+    fn image(&mut self, src: &str, span: Span) {
+        let mut attributes = String::new();
+        match self.assets.map(|assets| assets.image(src)) {
+            None => {}
+            Some(Ok(Some((url, image)))) => {
+                self.in_picture = !image.avif.is_empty();
+                if self.in_picture {
+                    open_picture(&mut self.out, image, None, image.width, true);
+                }
+                // Text comes first in most Markdown, so its images can wait.
+                attributes = format!(
+                    " width=\"{}\" height=\"{}\" loading=\"lazy\"",
+                    image.width, image.height
+                );
+                self.images.used.insert(url.to_owned());
+                self.images.sized = true;
+                self.images.pictures |= self.in_picture;
+            }
+            Some(Ok(None)) => {
+                self.report
+                    .report(span, "the size of this image is not known")
+                    .help("put it in `public`, and write its path there, such as `/photo.jpg`");
+            }
+            Some(Err((message, help))) => {
+                let report = self.report.report(span, message);
+                if let Some(help) = help {
+                    report.help(help);
+                }
+            }
+        }
+        self.out.push_str("<img");
+        self.out.push_str(&attributes);
+        self.out.push_str(" src=\"");
+        escape::attribute(&mut self.out, src);
     }
 
     /// Ends the URL attribute, with a title after it if there is one.
@@ -322,7 +379,11 @@ impl Renderer<'_> {
                 let alt = self.alt.take().unwrap_or_default();
                 self.out.push_str(" alt=\"");
                 escape::attribute(&mut self.out, &alt);
-                "\">"
+                if std::mem::take(&mut self.in_picture) {
+                    "\"></picture>"
+                } else {
+                    "\">"
+                }
             }
             TagEnd::Table => "</tbody></table>",
             TagEnd::TableHead => {

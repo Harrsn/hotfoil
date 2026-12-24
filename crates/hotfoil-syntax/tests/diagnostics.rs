@@ -306,7 +306,7 @@ fn directives() {
         ),
         (
             "@media",
-            "1:1: unknown directive `@media` | the directives are `@data`, `@else`, `@for`, `@if`, `@markdown`, `@page`, `@pages`, `@props`, `@slot`, `@style`, `@theme`, `@use`",
+            "1:1: unknown directive `@media` | the directives are `@data`, `@else`, `@font`, `@for`, `@if`, `@markdown`, `@page`, `@pages`, `@props`, `@slot`, `@style`, `@theme`, `@use`",
         ),
         (
             "main\n  @style\n    a\n      b: c",
@@ -486,6 +486,34 @@ fn markdown_and_listings() {
         ),
     ]);
     let directory = "name a directory in `pages`, such as `pages/blog`, without a `/` at the end";
+    for (source, expected) in [
+        (
+            "@font Inter from \"/a.woff2\"",
+            "1:1: expected `@font \"Name\" from \"/file.woff2\"` | for example `@font \"Inter\" 100-900 from \"/fonts/inter.woff2\"`",
+        ),
+        (
+            "@font \"A;b\" from \"/a.woff2\"",
+            "1:8: invalid font name | use letters, digits, spaces and `-`",
+        ),
+        (
+            "@font \"A\" 900-100 from \"/a.woff2\"",
+            "1:10: invalid font style | write a weight such as `400` or `100-900`, then `italic` if it is",
+        ),
+        (
+            "@font \"A\" bold from \"/a.woff2\"",
+            "1:10: invalid font style | write a weight such as `400` or `100-900`, then `italic` if it is",
+        ),
+        (
+            "@font \"A\" from \"/../a.woff2\"",
+            "1:17: invalid font address | put a `.woff2` file in `public` and write its path there, such as `/fonts/inter.woff2`",
+        ),
+        (
+            "@font \"A\" from \"/a.woff2\"\n  b: c",
+            "2:1: `@font` cannot have an indented block",
+        ),
+    ] {
+        assert_eq!(problems(source), [expected], "{source}");
+    }
     for bad in ["", "blog", "pages/", "pages/../x", "/pages", "pagesx"] {
         assert_eq!(
             problems(&format!("@pages x from \"{bad}\"")),

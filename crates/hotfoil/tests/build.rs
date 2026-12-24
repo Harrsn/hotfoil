@@ -337,3 +337,128 @@ fn a_page_and_a_public_file_cannot_share_an_address() {
         );
     }
 }
+
+fn photo(path: &Path, width: u32, height: u32) {
+    let image = image::RgbImage::from_fn(width, height, |x, y| {
+        // Noise, so that the file is large enough to be worth encoding.
+        let noise = (x.wrapping_mul(7919) ^ y.wrapping_mul(104_729)) as u8;
+        image::Rgb([noise, x as u8, y as u8])
+    });
+    image.save(path).unwrap();
+}
+
+#[test]
+fn images_are_encoded_once() {
+    let dir = directory("images_are_encoded_once");
+    fs::create_dir_all(dir.join("public/img")).unwrap();
+    photo(&dir.join("public/img/a.png"), 600, 60);
+    photo(&dir.join("public/img/unused.png"), 600, 60);
+    fs::write(dir.join("public/logo.svg"), "<svg viewBox=\"0 0 9 8\"/>").unwrap();
+    let body = |src: &str| {
+        format!("@page\n  title: T\nimg src=/img/{src}.png alt=\"\"\nimg src=/logo.svg alt=\"\"\n")
+    };
+    fs::write(dir.join("index.foil"), body("a")).unwrap();
+
+    let first = build(&dir, &[]);
+    succeeds(&first);
+    let printed = String::from_utf8_lossy(&first.stdout);
+    assert!(printed.contains("encoded 2 images, "), "{printed}");
+    let html = fs::read_to_string(dir.join("dist/index.html")).unwrap();
+    assert!(html.contains("width=\"600\" height=\"60\""));
+    assert!(html.contains("width=\"9\" height=\"8\""));
+    let images = names(&dir.join("dist/_hotfoil"));
+    assert_eq!(images.len(), 2, "only what a page uses: {images:?}");
+    for name in &images {
+        assert!(html.contains(&format!("/_hotfoil/{name} ")));
+        let bytes = fs::read(dir.join("dist/_hotfoil").join(name)).unwrap();
+        assert_eq!(&bytes[4..12], b"ftypavif");
+    }
+
+    // A changed page needs no image again, a renamed image neither.
+    fs::rename(
+        dir.join("public/img/a.png"),
+        dir.join("public/img/renamed.png"),
+    )
+    .unwrap();
+    fs::write(dir.join("index.foil"), body("renamed")).unwrap();
+    let second = build(&dir, &[]);
+    succeeds(&second);
+    let printed = String::from_utf8_lossy(&second.stdout);
+    assert!(!printed.contains("encoded"), "{printed}");
+    assert_eq!(names(&dir.join("dist/_hotfoil")), images);
+
+    // A changed image needs all of its versions, under new names.
+    photo(&dir.join("public/img/renamed.png"), 600, 61);
+    let third = build(&dir, &[]);
+    succeeds(&third);
+    let printed = String::from_utf8_lossy(&third.stdout);
+    assert!(printed.contains("encoded 2 images, "), "{printed}");
+    let now = names(&dir.join("dist/_hotfoil"));
+    assert!(now.iter().all(|name| !images.contains(name)));
+}
+
+#[test]
+fn damaged_images_are_errors() {
+    let dir = directory("damaged_images");
+    fs::create_dir_all(dir.join("public")).unwrap();
+    photo(&dir.join("public/a.png"), 600, 60);
+    let mut bytes = fs::read(dir.join("public/a.png")).unwrap();
+    bytes.truncate(20_000);
+    fs::write(dir.join("public/a.png"), bytes).unwrap();
+    fs::write(dir.join("public/b.png"), "text").unwrap();
+    let source = "@page\n  title: T\nimg src=/a.png\n";
+    fs::write(dir.join("index.foil"), source).unwrap();
+    // `b.png` is damaged as well, but nothing uses it as an image.
+    let message = fails(&build(&dir, &[]));
+    assert!(message.starts_with("error: cannot encode "), "{message}");
+    assert_eq!(message.lines().count(), 1, "{message}");
+
+    fs::write(dir.join("index.foil"), source.replace("a.png", "b.png")).unwrap();
+    let message = fails(&build(&dir, &[]));
+    let expected = "index.foil:3:5: error: cannot use `public/b.png`: it is not an image";
+    assert!(message.starts_with(expected), "{message}");
+}
+
+#[test]
+fn fonts_get_an_address_from_their_contents() {
+    let dir = directory("fonts");
+    fs::create_dir_all(dir.join("public")).unwrap();
+    fs::write(dir.join("public/a.woff2"), "wOF2").unwrap();
+    let source = "@font \"A\" from \"/a.woff2\"\n@page\n  title: T\n";
+    fs::write(dir.join("index.foil"), source).unwrap();
+    succeeds(&build(&dir, &[]));
+    let fonts = names(&dir.join("dist/_hotfoil"));
+    let html = fs::read_to_string(dir.join("dist/index.html")).unwrap();
+    assert_eq!(html.matches(&format!("/_hotfoil/{}", fonts[0])).count(), 2);
+    let copy = fs::read(dir.join("dist/_hotfoil").join(&fonts[0])).unwrap();
+    assert_eq!(copy, b"wOF2");
+}
+
+#[test]
+fn compresses_text() {
+    let dir = directory("compresses_text");
+    fs::create_dir_all(dir.join("public")).unwrap();
+    fs::write(dir.join("index.foil"), page(&"knot ".repeat(1000))).unwrap();
+    fs::write(dir.join("about.foil"), page("short")).unwrap();
+    fs::write(dir.join("public/a.css"), "a{b:c}".repeat(1000)).unwrap();
+    fs::write(dir.join("public/a.css.gz"), "mine").unwrap();
+    fs::write(dir.join("public/a.bin"), [0; 5000]).unwrap();
+    succeeds(&build(&dir, &["--compress"]));
+    let dist = dir.join("dist");
+    assert_eq!(names(&dist.join("about")), ["index.html"]);
+    assert_eq!(
+        names(&dist),
+        [
+            ".hotfoil-build",
+            "a.bin",
+            "a.css",
+            "a.css.br",
+            "a.css.gz",
+            "about",
+            "index.html",
+            "index.html.br",
+            "index.html.gz"
+        ]
+    );
+    assert_eq!(fs::read(dist.join("a.css.gz")).unwrap(), b"mine");
+}

@@ -13,14 +13,23 @@ authors = ["Harrison Korodi"]
 [workspace.dependencies]
 hotfoil-syntax = { path = "crates/hotfoil-syntax", version = "0.0.1" }
 hotfoil-compiler = { path = "crates/hotfoil-compiler", version = "0.0.1" }
+hotfoil-assets = { path = "crates/hotfoil-assets", version = "0.0.1" }
 hotfoil-server = { path = "crates/hotfoil-server", version = "0.0.1" }
 
+# `pure` leaves out the C and assembly versions, which need a C compiler.
+blake3 = { version = "1.8.9", default-features = false, features = ["std", "pure"] }
+brotli = { version = "9.1.6", default-features = false, features = ["std"] }
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 http-body-util = { version = "0.1.5", default-features = false, features = ["channel"] }
 hyper = { version = "1.13", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+moxcms = "0.8.2"
 notify = "9.0"
 pulldown-cmark = { version = "0.13.6", default-features = false }
+# Without `asm`, because that needs NASM to build and saves only a third.
+ravif = { version = "0.13.0", default-features = false }
 toml = { version = "1.2", default-features = false, features = ["parse", "std"] }
 tokio = { version = "1.55", default-features = false, features = ["fs", "io-util", "net", "rt", "sync", "time"] }
 
@@ -42,6 +51,10 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 # Unwinding stays on: a panic in one request must not take the server down.
+
+# Without this, the tests that encode an image take a minute.
+[profile.dev.package."*"]
+opt-level = 2
 
 [profile.bench]
 inherits = "release"

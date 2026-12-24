@@ -8,7 +8,7 @@ flowchart LR
   ast --> resolve["Resolve<br/>imports, data, tokens"]
   resolve --> lower["Lower and optimize<br/>scope CSS, fold static nodes"]
   lower --> emit["Emit HTML and CSS"]
-  img["Images, fonts"] --> assets["Asset pipeline<br/>AVIF, WebP, hashing"]
+  img["Images, fonts"] --> assets["Asset pipeline<br/>AVIF, hashing"]
   emit --> rel["Release<br/>manifest + blobs"]
   assets --> rel
   rel --> dev["Dev server"]
@@ -23,7 +23,7 @@ flowchart LR
 | `hotfoil-compiler` | Resolution, lowering, optimization, HTML and CSS output | Do I/O | 1 |
 | `hotfoil-server` | Route table, HTTP, dev reload, later TLS | Parse `.foil` | 1 |
 | `hotfoil` | CLI, file watching, wiring | Hold logic worth testing alone | 1 |
-| `hotfoil-assets` | Image encoding, minification, precompression, cache | Run on the hot rebuild path | 3 |
+| `hotfoil-assets` | Image sizes and encoding, compression, cache | Run on the hot rebuild path | 3 |
 | `hotfoil-deploy` | Store, manifests, deploy protocol, signing | Serve public traffic | 5 |
 
 Later crates are created when their phase starts. Dependencies point one way: `hotfoil` → `compiler` → `syntax`. The server never depends on the compiler, so a serving-only build stays possible.
@@ -46,6 +46,8 @@ Lowering and emitting are one walk over checked files, which fills in components
 ## Assets
 
 AVIF encoding takes far longer than compiling a page, so it never blocks a rebuild. Development serves the original image. `build` encodes in parallel and caches by `hash(input bytes, settings, encoder version)`. Unchanged images are never encoded twice.
+
+The compiler does not read files. Whoever calls it describes the images and fonts in an `Assets`: their sizes, and the addresses of their smaller versions. Each page then says which it used, and only those are encoded. See [ADR 0007](docs/adr/0007-assets.md).
 
 ## Release and store
 

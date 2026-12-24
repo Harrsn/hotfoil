@@ -123,7 +123,7 @@ impl Watch {
         watcher.watch(root, RecursiveMode::NonRecursive)?;
         Ok(Self {
             root: root.to_owned(),
-            builder: Builder::new(root.to_owned()),
+            builder: Builder::new(root.to_owned(), None),
             directories: BTreeSet::new(),
             watcher,
             events,

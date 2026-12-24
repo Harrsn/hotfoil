@@ -4,14 +4,18 @@
 use std::borrow::Cow;
 
 use hotfoil_syntax::{
-    Attr, Call, Children, Diagnostic, Element, MAX_DEPTH, Node, NodeKind, Part, PropType, Span, Str,
+    Attr, Call, Children, Diagnostic, Element, Font, MAX_DEPTH, Node, NodeKind, Part, PropType,
+    Span, Str,
 };
 
 use crate::MAX_PAGE_BYTES;
+use crate::Page;
+use crate::assets::{Images, open_picture, proportional};
 use crate::check::{VOID, as_bool, is_javascript, is_number, is_url_attribute};
 use crate::data::{Data, Kinds};
 use crate::escape;
 use crate::library::{Checked, Index, Site};
+use crate::markdown::MarkdownFile;
 
 /// What a call or one turn of a loop costs against [`MAX_PAGE_BYTES`], even if it writes nothing.
 const STEP_COST: usize = 64;
@@ -23,7 +27,7 @@ pub(crate) struct Failure {
 }
 
 /// Writes a page, which needs the styles of `components`.
-pub(crate) fn page(site: &Site<'_>, page: Index, components: &[usize]) -> Result<String, Failure> {
+pub(crate) fn page(site: &Site<'_>, page: Index, components: &[usize]) -> Result<Page, Failure> {
     let source = match page {
         Index::Foil(i) => site.files[i].file.source.len(),
         Index::Markdown(i) => site.markdown[i].html.len(),
@@ -36,13 +40,56 @@ pub(crate) fn page(site: &Site<'_>, page: Index, components: &[usize]) -> Result
         out: String::with_capacity(source + source / 2 + 256),
         depth: 0,
         cost: 0,
+        images: Images::default(),
+        in_picture: false,
         failure: None,
     };
-    writer.document(page, components);
-    match writer.failure {
-        Some(failure) => Err(failure),
-        None => Ok(writer.out),
+    let styles_at = writer.document(page, components);
+    if let Some(failure) = writer.failure {
+        return Err(failure);
     }
+    // Only now is it known what the images need.
+    let mut html = writer.out;
+    let styles = writer.images.styles();
+    if !styles.is_empty() {
+        let has_styles = html[styles_at..].starts_with(STYLE);
+        if has_styles {
+            html.insert_str(styles_at + STYLE.len(), &styles);
+        } else {
+            html.insert_str(styles_at, &format!("{STYLE}{styles}</style>"));
+        }
+    }
+    let mut assets = writer.images.used;
+    if site.assets.is_some() {
+        let fonts = fonts(site, page, components);
+        assets.extend(fonts.iter().map(|font| font.url.to_owned()));
+    }
+    Ok(Page {
+        html,
+        assets: assets.into_iter().collect(),
+    })
+}
+
+const STYLE: &str = "<style>";
+
+/// The fonts of a page and its components, each once.
+fn fonts<'a, 's>(site: &'a Site<'s>, page: Index, components: &[usize]) -> Vec<&'a Font<'s>> {
+    let own = match page {
+        Index::Foil(i) => Some(i),
+        _ => None,
+    };
+    let mut fonts: Vec<&Font<'_>> = Vec::new();
+    for font in components
+        .iter()
+        .chain(&own)
+        .flat_map(|i| &site.files[*i].file.ast.fonts)
+    {
+        let key = |font: &Font<'s>| (font.family, font.weight, font.italic, font.url);
+        if !fonts.iter().any(|other| key(other) == key(font)) {
+            fonts.push(font);
+        }
+    }
+    fonts
 }
 
 struct Writer<'a, 's> {
@@ -53,6 +100,9 @@ struct Writer<'a, 's> {
     depth: usize,
     /// Work that does not show in `out`.
     cost: usize,
+    images: Images,
+    /// Whether a `picture` from the source is open.
+    in_picture: bool,
     failure: Option<Failure>,
 }
 
@@ -72,8 +122,8 @@ struct Scope<'x, 's> {
 enum Content<'x, 's> {
     /// The children of a call, and the scope they were written in.
     Children(&'x Node<'s>, &'x Scope<'x, 's>),
-    /// A rendered Markdown page.
-    Html(&'x str),
+    /// The text of a Markdown page.
+    Markdown(&'x MarkdownFile<'s>),
 }
 
 /// What the document says about itself.
@@ -135,7 +185,8 @@ impl Found<'_, '_> {
 }
 
 impl<'a, 's> Writer<'a, 's> {
-    fn document(&mut self, page: Index, components: &[usize]) {
+    /// Returns where the styles start, or would if there were any.
+    fn document(&mut self, page: Index, components: &[usize]) -> usize {
         let site = self.site;
         let head = match page {
             Index::Foil(i) => {
@@ -158,7 +209,7 @@ impl<'a, 's> Writer<'a, 's> {
                     lang: get("lang").unwrap_or("en"),
                 }
             }
-            Index::Data(_) => return,
+            Index::Data(_) => return 0,
         };
         self.out.push_str("<!doctype html><html lang=\"");
         escape::attribute(&mut self.out, head.lang);
@@ -177,7 +228,20 @@ impl<'a, 's> Writer<'a, 's> {
             Index::Foil(i) => Some(i),
             _ => None,
         };
-        self.styles(own, components);
+        let fonts = fonts(site, page, components);
+        for (i, font) in fonts.iter().enumerate() {
+            if fonts[..i].iter().any(|earlier| earlier.url == font.url) {
+                continue;
+            }
+            self.out.push_str("<link rel=\"preload\" href=\"");
+            self.out.push_str(self.font_url(font));
+            // Browsers load fonts this way even from the same site, and would
+            // otherwise load them twice.
+            self.out
+                .push_str("\" as=\"font\" type=\"font/woff2\" crossorigin>");
+        }
+        let styles_at = self.out.len();
+        self.styles(&fonts, own, components);
         self.out.push_str("</head><body>");
         match page {
             Index::Foil(i) => {
@@ -188,15 +252,45 @@ impl<'a, 's> Writer<'a, 's> {
             Index::Data(_) => {}
         }
         self.out.push_str("</body></html>");
+        styles_at
+    }
+
+    /// The parser made sure that this needs no escaping.
+    fn font_url(&self, font: &Font<'s>) -> &'a str
+    where
+        's: 'a,
+    {
+        let assets = self.site.assets;
+        assets.and_then(|a| a.font(font.url)).unwrap_or(font.url)
+    }
+
+    fn font_face(&mut self, font: &Font<'s>) {
+        self.out.push_str("@font-face{font-family:\"");
+        self.out.push_str(font.family);
+        self.out.push_str("\";src:url(\"");
+        self.out.push_str(self.font_url(font));
+        self.out.push_str("\") format(\"woff2\")");
+        if let Some((light, heavy)) = font.weight {
+            self.out.push_str(&format!(";font-weight:{light}"));
+            if heavy > light {
+                self.out.push_str(&format!(" {heavy}"));
+            }
+        }
+        if font.italic {
+            self.out.push_str(";font-style:italic");
+        }
+        // Text shows in another font until this one is there.
+        self.out.push_str(";font-display:swap}");
     }
 
     /// Writes the `<style>` element, if there is any CSS. The page comes last,
     /// so that it wins over its components.
-    fn styles(&mut self, own: Option<usize>, components: &[usize]) {
+    fn styles(&mut self, fonts: &[&Font<'s>], own: Option<usize>, components: &[usize]) {
         let files = self.files;
         let sheets = || components.iter().chain(&own).map(|i| &files[*i].sheet);
         let start = self.out.len();
-        self.out.push_str("<style>");
+        self.out.push_str(STYLE);
+        fonts.iter().for_each(|font| self.font_face(font));
 
         let own_theme = own.map_or(&[][..], |i| &files[i].sheet.theme);
         let mut open = ":root{--";
@@ -217,7 +311,7 @@ impl<'a, 's> Writer<'a, 's> {
         }
         sheets().for_each(|sheet| self.out.push_str(&sheet.globals));
         sheets().for_each(|sheet| self.out.push_str(&sheet.rules));
-        if self.out.len() == start + "<style>".len() {
+        if self.out.len() == start + STYLE.len() {
             self.out.truncate(start);
         } else {
             self.out.push_str("</style>");
@@ -230,7 +324,7 @@ impl<'a, 's> Writer<'a, 's> {
         let site = self.site;
         let file = &site.markdown[page];
         let Some(layout) = site.layout(page) else {
-            self.out.push_str(&file.html);
+            self.markdown(file);
             return;
         };
         let nothing = Scope::new(layout, &[], None);
@@ -258,8 +352,13 @@ impl<'a, 's> Writer<'a, 's> {
                 values.push((prop.name, self.evaluate(default, prop.kind, &nothing)));
             }
         }
-        let scope = Scope::new(layout, &values, Some(Content::Html(&file.html)));
+        let scope = Scope::new(layout, &values, Some(Content::Markdown(file)));
         self.nodes(site.files[layout].file.ast.body(), &scope);
+    }
+
+    fn markdown(&mut self, file: &MarkdownFile<'s>) {
+        self.out.push_str(&file.html);
+        self.images.merge(&file.images);
     }
 
     fn fail(&mut self, scope: &Scope<'_, 's>, span: Span, message: impl Into<String>) {
@@ -302,7 +401,7 @@ impl<'a, 's> Writer<'a, 's> {
                     writer.call(node, call, scope);
                 }),
                 NodeKind::Slot => self.nested(node, scope, |writer| match scope.content {
-                    Some(Content::Html(html)) => writer.out.push_str(html),
+                    Some(Content::Markdown(file)) => writer.markdown(file),
                     Some(Content::Children(call, outer)) => {
                         let ast = &writer.files[outer.file].file.ast;
                         writer.nodes(ast.children(call), outer);
@@ -328,7 +427,9 @@ impl<'a, 's> Writer<'a, 's> {
                     }
                 }
                 NodeKind::Markdown { path } => {
-                    self.out.push_str(self.site.markdown_html(path));
+                    if let Some(file) = self.site.markdown_file(path) {
+                        self.markdown(file);
+                    }
                 }
                 NodeKind::Text(text) => self.str(*text, node.span, scope),
                 NodeKind::Emphasis => self.wrapped("em", ast.children(node), scope),
@@ -557,19 +658,115 @@ impl<'a, 's> Writer<'a, 's> {
 
     fn element(&mut self, node: &Node<'s>, element: &Element<'s>, scope: &Scope<'_, 's>) {
         let tag = element.tag;
+        if tag == "img" && self.site.assets.is_some() {
+            return self.image(node, element, scope);
+        }
         self.open_tag(tag);
-        self.attributes(element, scope);
+        self.attributes(element, None, scope);
         self.out.push('>');
         if !VOID.contains(&tag) {
             let ast = &self.files[scope.file].file.ast;
+            let was_in_picture = self.in_picture;
+            self.in_picture |= tag == "picture";
             self.nodes(ast.children(node), scope);
+            self.in_picture = was_in_picture;
             self.close_tag(tag);
         }
     }
 
-    /// Writes `id`, then `class`, then the rest in source order. The parser has
-    /// made sure that each comes from shorthand or an attribute, not both.
-    fn attributes(&mut self, element: &Element<'s>, scope: &Scope<'_, 's>) {
+    /// Writes an `img` with its size and, if there are any, smaller versions.
+    fn image(&mut self, node: &Node<'s>, element: &Element<'s>, scope: &Scope<'_, 's>) {
+        let ast = &self.files[scope.file].file.ast;
+        let mut text = |name: &str| {
+            let attrs = ast.attrs(element);
+            let attr = attrs.iter().find(|a| a.name.eq_ignore_ascii_case(name))?;
+            let mut text = String::new();
+            for part in attr.value?.parts() {
+                text.push_str(self.piece(part, scope)?);
+            }
+            Some((text, attr.span))
+        };
+        let src = text("src");
+        let (width, height) = (text("width"), text("height"));
+        let (sizes, srcset) = (text("sizes"), text("srcset"));
+        let is_lazy = text("loading").is_some_and(|(how, _)| how.eq_ignore_ascii_case("lazy"));
+        if self.failure.is_some() {
+            return;
+        }
+
+        let mut found = None;
+        if let (Some(assets), Some((src, span))) = (self.site.assets, &src) {
+            match assets.image(src) {
+                Ok(image) => found = image,
+                Err((message, help)) => {
+                    self.fail(scope, *span, message);
+                    if let (Some(help), Some(failure)) = (help, &mut self.failure) {
+                        failure.diagnostic.help = Some(help);
+                    }
+                    return;
+                }
+            }
+        }
+        let is_sized = width.is_some() && height.is_some();
+        let Some((url, image)) = found else {
+            if !is_sized && src.is_some() {
+                self.fail(
+                    scope,
+                    node.span,
+                    "this image needs a `width` and a `height`",
+                );
+                if let Some(failure) = &mut self.failure {
+                    failure.diagnostic.help = Some(
+                        "without them the page jumps when it loads; images in `public` get theirs from the file"
+                            .to_owned(),
+                    );
+                }
+                return;
+            }
+            self.open_tag(element.tag);
+            self.attributes(element, None, scope);
+            self.out.push('>');
+            return;
+        };
+        self.images.used.insert(url.to_owned());
+
+        let mut given = [None, None];
+        for (given, side) in given.iter_mut().zip([&width, &height]) {
+            let Some((text, span)) = side else {
+                continue;
+            };
+            *given = text.trim().parse::<u32>().ok().filter(|n| *n > 0);
+            if given.is_none() && !is_sized {
+                return self.fail(scope, *span, "this has to be a whole number of pixels");
+            }
+        }
+        let shown = match given {
+            [Some(width), _] => (width, proportional(width, image.width, image.height)),
+            [None, Some(height)] => (proportional(height, image.height, image.width), height),
+            [None, None] => (image.width, image.height),
+        };
+        let picture = !image.avif.is_empty() && !self.in_picture && srcset.is_none();
+        if picture {
+            let sizes = sizes.as_ref().map(|(sizes, _)| sizes.as_str());
+            open_picture(&mut self.out, image, sizes, shown.0, is_lazy);
+            self.images.pictures = true;
+        }
+        self.open_tag(element.tag);
+        self.attributes(element, picture.then_some("sizes"), scope);
+        if width.is_none() {
+            self.out.push_str(&format!(" width=\"{}\"", shown.0));
+        }
+        if height.is_none() {
+            self.out.push_str(&format!(" height=\"{}\"", shown.1));
+        }
+        self.images.sized |= !is_sized;
+        self.out.push_str(if picture { "></picture>" } else { ">" });
+    }
+
+    /// Writes `id`, then `class`, then the rest in source order, without the
+    /// one called `except`. The parser has made sure that each comes from
+    /// shorthand or an attribute, not both.
+    fn attributes(&mut self, element: &Element<'s>, except: Option<&str>, scope: &Scope<'_, 's>) {
         let checked = &self.files[scope.file];
         let attrs = checked.file.ast.attrs(element);
         let named = |name: &str| attrs.iter().find(|a| a.name.eq_ignore_ascii_case(name));
@@ -603,7 +800,8 @@ impl<'a, 's> Writer<'a, 's> {
                 .into_iter()
                 .flatten()
                 .any(|a| std::ptr::eq(a, attr));
-            if !written {
+            let left_out = except.is_some_and(|name| attr.name.eq_ignore_ascii_case(name));
+            if !written && !left_out {
                 self.attribute(attr, scope);
             }
         }

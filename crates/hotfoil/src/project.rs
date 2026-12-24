@@ -1,15 +1,17 @@
 //! Reading a site's directory and compiling its pages, on every core and only
 //! as far as something changed.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::num::NonZero;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use hotfoil_compiler::{Library, page_url};
+use crate::catalog::{Asset, Catalog};
+use crate::parallel;
+use hotfoil_assets::Cache;
+use hotfoil_compiler::{Assets, Library, page_url};
 use hotfoil_server::{PublicFile, public_files};
 use hotfoil_syntax::{MAX_DEPTH, MAX_SOURCE_BYTES, is_source_path};
 
@@ -25,6 +27,8 @@ const PAGES_PER_THREAD: usize = 8;
 pub(crate) struct Project {
     pub(crate) pages: Vec<Page>,
     pub(crate) files: Vec<PublicFile>,
+    /// Made from the images and fonts that pages use. Empty in development.
+    pub(crate) assets: Vec<Asset>,
     /// How many pages were compiled. The others had not changed.
     pub(crate) compiled: usize,
 }
@@ -56,10 +60,13 @@ pub(crate) struct Builder {
     stamps: HashMap<String, Option<Stamp>>,
     /// The members of each listed directory at the time.
     listings: HashMap<String, Vec<String>>,
+    catalog: Catalog,
 }
 
 struct Cached {
     html: Arc<str>,
+    /// The addresses of the images and fonts in it.
+    assets: Vec<String>,
     dependencies: Dependencies,
 }
 
@@ -88,9 +95,13 @@ struct Share {
 }
 
 impl Builder {
-    pub(crate) fn new(root: PathBuf) -> Self {
+    /// With a cache, offers smaller versions of images from there, and gives
+    /// what never changes an address that says so. That means reading every
+    /// image, so it is not for development.
+    pub(crate) fn new(root: PathBuf, cache: Option<Arc<Cache>>) -> Self {
         Self {
             root,
+            catalog: Catalog::new(cache),
             pages: HashMap::new(),
             stamps: HashMap::new(),
             listings: HashMap::new(),
@@ -117,6 +128,12 @@ impl Builder {
         }
         check_addresses(&paths, &mut problems);
 
+        let files = public_files(&self.root.join(PUBLIC)).unwrap_or_else(|error| {
+            problems.push(format!("error: {error}"));
+            Vec::new()
+        });
+        let assets = self.catalog.update(&files, changed);
+
         self.forget_changed(changed);
         self.pages
             .retain(|path, _| paths.binary_search(path).is_ok());
@@ -126,7 +143,7 @@ impl Builder {
             .map(String::as_str)
             .collect();
         let compiled = stale.len();
-        for share in compile_all(&self.root, &stale) {
+        for share in compile_all(&self.root, &assets, &stale) {
             self.pages.extend(share.pages);
             self.stamps.extend(share.stamps);
             self.listings.extend(share.listings);
@@ -137,10 +154,6 @@ impl Builder {
         problems.retain(|problem| seen.insert(problem.clone()));
         used.extend(self.stamps.keys().map(|path| self.root.join(path)));
 
-        let files = public_files(&self.root.join(PUBLIC)).unwrap_or_else(|error| {
-            problems.push(format!("error: {error}"));
-            Vec::new()
-        });
         let pages: Vec<_> = paths
             .iter()
             .filter_map(|path| {
@@ -161,8 +174,14 @@ impl Builder {
             }
         }
         if problems.is_empty() {
+            let used: BTreeSet<&str> = self
+                .pages
+                .values()
+                .flat_map(|page| page.assets.iter().map(String::as_str))
+                .collect();
             Ok(Project {
                 pages,
+                assets: self.catalog.published(&used),
                 files,
                 compiled,
             })
@@ -210,16 +229,17 @@ impl Stamp {
 }
 
 /// Compiles pages on as many threads as are worth it.
-fn compile_all(root: &Path, paths: &[&str]) -> Vec<Share> {
-    let cores = std::thread::available_parallelism().map_or(1, NonZero::get);
-    let threads = cores.min(paths.len().div_ceil(PAGES_PER_THREAD)).max(1);
+fn compile_all(root: &Path, assets: &Assets, paths: &[&str]) -> Vec<Share> {
+    let threads = parallel::cores()
+        .min(paths.len().div_ceil(PAGES_PER_THREAD))
+        .max(1);
     if threads == 1 {
-        return vec![compile_share(root, paths)];
+        return vec![compile_share(root, assets, paths)];
     }
     let shares = paths.chunks(paths.len().div_ceil(threads));
     std::thread::scope(|scope| {
         let threads: Vec<_> = shares
-            .map(|paths| scope.spawn(move || compile_share(root, paths)))
+            .map(|paths| scope.spawn(move || compile_share(root, assets, paths)))
             .collect();
         threads
             .into_iter()
@@ -235,7 +255,7 @@ fn compile_all(root: &Path, paths: &[&str]) -> Vec<Share> {
     })
 }
 
-fn compile_share(root: &Path, paths: &[&str]) -> Share {
+fn compile_share(root: &Path, assets: &Assets, paths: &[&str]) -> Share {
     let mut share = Share::default();
     let mut sources = Vec::new();
     for path in paths {
@@ -244,7 +264,7 @@ fn compile_share(root: &Path, paths: &[&str]) -> Share {
             Err(error) => share.problems.push(format!("{path}: error: {error}")),
         }
     }
-    let mut library = Library::default();
+    let mut library = Library::with_assets(assets);
     for (path, source) in &sources {
         library.add_page(path, source);
     }
@@ -262,7 +282,7 @@ fn compile(root: &Path, library: Library<'_>, share: &mut Share, levels_left: us
     let missing = library.missing();
     let directories = library.missing_listings();
     if missing.is_empty() && directories.is_empty() {
-        return finish(library, share);
+        return finish(root, library, share);
     }
     if levels_left == 0 {
         share.problems.push(format!(
@@ -319,7 +339,7 @@ fn compile(root: &Path, library: Library<'_>, share: &mut Share, levels_left: us
     compile(root, library, share, levels_left - 1);
 }
 
-fn finish(library: Library<'_>, share: &mut Share) {
+fn finish(root: &Path, library: Library<'_>, share: &mut Share) {
     let site = match library.finish() {
         Ok(site) => site,
         Err(found) => {
@@ -332,10 +352,19 @@ fn finish(library: Library<'_>, share: &mut Share) {
             Ok(page) => {
                 let used = site.dependencies(path);
                 let owned = |paths: Vec<&str>| paths.into_iter().map(str::to_owned).collect();
+                let mut files: Vec<_> = owned(used.files);
+                for url in &page.assets {
+                    let path = format!("{PUBLIC}{url}");
+                    // The catalog looked at it at least as early.
+                    let stamp = Stamp::of(&root.join(&path));
+                    share.stamps.entry(path.clone()).or_insert(stamp);
+                    files.push(path);
+                }
                 let page = Cached {
                     html: page.html.into(),
+                    assets: page.assets,
                     dependencies: Dependencies {
-                        files: owned(used.files),
+                        files,
                         directories: owned(used.directories),
                     },
                 };
@@ -507,7 +536,7 @@ mod tests {
             fs::create_dir_all(&root).unwrap();
             let root = root.canonicalize().unwrap();
             let site = Self {
-                builder: Builder::new(root.clone()),
+                builder: Builder::new(root.clone(), None),
                 root,
             };
             for (path, source) in files {
@@ -532,7 +561,7 @@ mod tests {
                 pages.map(|page| (page.url, page.html)).collect()
             };
             let compiled = project.compiled;
-            let mut scratch = Builder::new(self.root.clone());
+            let mut scratch = Builder::new(self.root.clone(), None);
             let expected = scratch.build(&[], &mut Vec::new()).unwrap();
             assert_eq!(pages(project), pages(expected));
             Ok(compiled)
