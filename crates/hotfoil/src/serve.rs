@@ -58,6 +58,8 @@ struct Reload {
     log: Log,
 }
 
+// Only a signal starts this, and Windows has none for it.
+#[cfg(unix)]
 impl Reload {
     fn run(&self, handle: &ServerHandle) {
         let result = config::read(&self.path)
