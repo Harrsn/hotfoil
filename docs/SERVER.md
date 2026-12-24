@@ -2,7 +2,7 @@
 
 `hotfoil serve` shows a build on your own machine, at `http://127.0.0.1:4601/`.
 
-`hotfoil serve --config server.toml` runs a public server. It speaks HTTP/1.1 and HTTP/2, gets its own certificates, and serves any number of sites.
+`hotfoil serve --config server.toml` runs a public server. It speaks HTTP/1.1, HTTP/2 and optionally HTTP/3, gets its own certificates, and serves any number of sites.
 
 ## Configuration
 
@@ -27,6 +27,7 @@ Paths are relative to the file. A key that does not exist is an error.
 |---|---|---|
 | `http` | `"[::]:80"` | On Linux and macOS, `[::]` is all IPv6 and IPv4 addresses |
 | `https` | `"[::]:443"` | Used only if a site has HTTPS |
+| `http3` | `false` | HTTP/3 as well, at the same port as `https`. Open that port for UDP too |
 | `metrics` | none | Prometheus metrics at `/metrics`. Do not make this public |
 
 ### `[acme]`
@@ -176,4 +177,4 @@ One JSON object per line on standard output, for requests and for events:
 
 ## Limits
 
-10,000 connections, 256 from one address, 128 requests at once on an HTTP/2 connection, 32 KB of headers. A connection is closed when nothing happens on it for 75 seconds.
+10,000 connections, 256 from one address, 128 requests at once on an HTTP/2 or HTTP/3 connection, 32 KB of headers. A connection is closed when nothing happens on it for 75 seconds.

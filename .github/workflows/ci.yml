@@ -80,3 +80,15 @@ jobs:
       - run: cargo build --release
       - run: cargo install oha@1.17.0 --locked --no-default-features --features rustls
       - run: bench/load/run.py --hotfoil target/release/hotfoil --minutes 3 --seconds-per-round 10
+
+  # HTTP/3 with clients that share no code with the server.
+  http3:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - run: cargo build
+      - run: tests/http3/run.py --hotfoil target/debug/hotfoil --chrome google-chrome

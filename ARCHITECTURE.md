@@ -68,7 +68,7 @@ A visitor may load the old HTML just before a swap and request its CSS just afte
 - Requests look up a prebuilt table of path → bytes and headers. URLs are never joined to filesystem paths, which removes path traversal as a class of bug.
 - Response bodies are precompressed at build time. The hot path allocates nothing for the body. Files over 1 MB are streamed from disk.
 - HTML is revalidated by ETag. Hashed assets are cached for a year as `immutable`.
-- TCP (HTTP/1.1 and HTTP/2) and QUIC (HTTP/3) are listeners behind one internal function from request to response. HTTP/3 is advertised through `Alt-Svc`. If UDP is blocked, clients stay on HTTP/2.
+- TCP (HTTP/1.1 and HTTP/2) and QUIC (HTTP/3) are listeners behind one internal function from request to response. HTTP/3 is off by default, and advertised through `Alt-Svc`; see [ADR 0010](docs/adr/0010-http3.md). If UDP is blocked, clients stay on HTTP/2.
 - All sites are behind one pointer. Replacing them is a swap, and a request keeps those it started with. See [ADR 0008](docs/adr/0008-production-server.md).
 - Certificates come from ACME by default. HTTP/3 always requires TLS, so the dev server uses plain HTTP/1.1.
 

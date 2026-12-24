@@ -36,7 +36,7 @@ Content-addressed store, `hotfoil deploy`, `hotfoil rollback`, previews, garbage
 
 **Exit:** deploying and rolling back repeatedly under load drops zero requests; killing the server at any step leaves a valid site.
 
-## Phase 6: HTTP/3
+## Phase 6: HTTP/3 (done, except for a check on a public domain)
 
 QUIC listener, `Alt-Svc`, interop tests. This comes late on purpose: see [ADR 0001](docs/adr/0001-rust.md).
 

@@ -65,6 +65,52 @@ codegen-units = 1
 strip = "symbols"
 # Unwinding stays on: a panic in one request must not take the server down.
 
+# These run once or rarely, so small matters more than fast.
+[profile.release.package.clap_builder]
+opt-level = "s"
+
+[profile.release.package.clap_lex]
+opt-level = "s"
+
+[profile.release.package.instant-acme]
+opt-level = "s"
+
+[profile.release.package.notify]
+opt-level = "s"
+
+[profile.release.package.rcgen]
+opt-level = "s"
+
+[profile.release.package.serde_json]
+opt-level = "s"
+
+[profile.release.package.time]
+opt-level = "s"
+
+[profile.release.package.toml]
+opt-level = "s"
+
+[profile.release.package.toml_parser]
+opt-level = "s"
+
+[profile.release.package.winnow]
+opt-level = "s"
+
+[profile.release.package.yasna]
+opt-level = "s"
+
+[profile.release.package.pem]
+opt-level = "s"
+
+[profile.release.package.webpki-root-certs]
+opt-level = "s"
+
+[profile.release.package.rustls-native-certs]
+opt-level = "s"
+
+[profile.release.package.rustls-platform-verifier]
+opt-level = "s"
+
 # Without this, the tests that encode an image take a minute.
 [profile.dev.package."*"]
 opt-level = 2
