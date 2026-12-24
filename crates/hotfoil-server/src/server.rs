@@ -5,12 +5,12 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use hyper::body::{Body as _, Incoming};
+use hyper::body::{Body as _, Bytes, Incoming};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode, Version};
@@ -23,6 +23,7 @@ use tokio::sync::{Semaphore, watch};
 use tokio_rustls::TlsAcceptor;
 
 use crate::acme::{self, Acme, CHALLENGE, Challenges};
+use crate::deploy::{self, DEPLOY, Deployable, Live, Nonces, PREVIEW, Stage};
 use crate::idle::Idle;
 use crate::log::{Level, Line, Log};
 use crate::metrics::Metrics;
@@ -61,13 +62,22 @@ pub struct Host {
     /// it. With no names at all, this site answers for every host.
     pub names: Vec<String>,
     /// What to serve.
-    pub release: Arc<Release>,
+    pub source: Source,
     /// Applied in order to addresses that do not exist.
     pub redirects: Vec<Redirect>,
     /// Headers for every response. One without a value removes a default.
     pub headers: Vec<(HeaderName, Option<HeaderValue>)>,
     /// Whether to use HTTPS.
     pub tls: Tls,
+}
+
+/// Where the files of a site come from.
+#[derive(Clone, Debug)]
+pub enum Source {
+    /// They are loaded already, and change only with the configuration.
+    Release(Arc<Release>),
+    /// Someone deploys them while the server runs.
+    Store(Deployable),
 }
 
 /// Where the certificate of a site comes from.
@@ -90,10 +100,25 @@ pub enum Tls {
 struct Site {
     /// The main name, or `None` if any will do.
     name: Option<String>,
-    release: Arc<Release>,
+    source: Served,
     redirects: Vec<Redirect>,
     headers: HeaderMap,
     is_secure: bool,
+}
+
+/// What [`Source`] becomes once it is loaded.
+enum Served {
+    Fixed(Arc<Live>),
+    Stage(Arc<Stage>, Deployable),
+}
+
+impl Served {
+    fn live(&self) -> Arc<Live> {
+        match self {
+            Self::Fixed(live) => Arc::clone(live),
+            Self::Stage(stage, _) => stage.live(),
+        }
+    }
 }
 
 /// Every site, by name.
@@ -111,6 +136,9 @@ struct Shared {
     metrics: Metrics,
     log: Log,
     clients: Mutex<HashMap<IpAddr, usize>>,
+    /// By directory. Kept while the configuration changes around them.
+    stages: Mutex<HashMap<PathBuf, Arc<Stage>>>,
+    nonces: Nonces,
     /// The names of the sites that need a certificate from ACME. `None` if it
     /// is not set up.
     managed: Option<watch::Sender<Vec<Vec<String>>>>,
@@ -137,8 +165,8 @@ impl ServerHandle {
     ///
     /// # Errors
     ///
-    /// Fails if a certificate cannot be used, or if the sites need something
-    /// that the server was not started with. Then nothing changes.
+    /// Fails if a certificate or a store cannot be used, or if the sites need
+    /// something that the server was not started with. Then the sites stay.
     pub fn replace(&self, hosts: Vec<Host>) -> io::Result<()> {
         let files = certificate_files(&hosts)?;
         let managed = managed(&hosts);
@@ -147,6 +175,7 @@ impl ServerHandle {
                 "a site uses HTTPS now, which needs a restart of the server",
             ));
         }
+        let sites = Arc::new(Sites::new(hosts, &self.0.stages)?);
         match &self.0.managed {
             Some(sender) => {
                 sender.send_replace(managed);
@@ -158,7 +187,6 @@ impl ServerHandle {
                 ));
             }
         }
-        let sites = Arc::new(Sites::new(hosts));
         for (names, certificate) in files {
             self.0.certificates.set(&names, &certificate);
         }
@@ -194,13 +222,16 @@ impl Server {
         let https = listen(config.https.filter(|_| is_secure)).await?;
         let metrics = listen(config.metrics).await?;
         let https_port = https.as_ref().map(TcpListener::local_addr).transpose()?;
+        let stages = Mutex::default();
         let shared = Arc::new(Shared {
-            sites: RwLock::new(Arc::new(Sites::new(hosts))),
+            sites: RwLock::new(Arc::new(Sites::new(hosts, &stages)?)),
             certificates,
             challenges: Arc::default(),
             metrics: Metrics::default(),
             log,
             clients: Mutex::default(),
+            stages,
+            nonces: Nonces::default(),
             managed,
             https_port: https_port.map(|address| address.port()),
         });
@@ -339,13 +370,20 @@ fn certificate_files(hosts: &[Host]) -> io::Result<Vec<(Vec<String>, Certificate
 }
 
 impl Sites {
-    fn new(hosts: Vec<Host>) -> Self {
+    fn new(hosts: Vec<Host>, stages: &Mutex<HashMap<PathBuf, Arc<Stage>>>) -> io::Result<Self> {
         let mut sites = Self::default();
         for host in hosts {
+            let source = match host.source {
+                Source::Release(release) => Served::Fixed(Arc::new(Live {
+                    release,
+                    previews: HashMap::new(),
+                })),
+                Source::Store(config) => Served::Stage(stage(&config.store, stages)?, config),
+            };
             let is_secure = host.tls != Tls::Off;
             let site = Arc::new(Site {
                 name: host.names.first().cloned(),
-                release: host.release,
+                source,
                 redirects: host.redirects,
                 headers: headers(is_secure, host.headers),
                 is_secure,
@@ -357,12 +395,24 @@ impl Sites {
                 sites.by_name.insert(name, Arc::clone(&site));
             }
         }
-        sites
+        Ok(sites)
     }
 
     fn find(&self, name: &str) -> Option<&Arc<Site>> {
         self.by_name.get(name).or(self.any.as_ref())
     }
+}
+
+/// The store in a directory, with everything that is in it now.
+fn stage(path: &Path, stages: &Mutex<HashMap<PathBuf, Arc<Stage>>>) -> io::Result<Arc<Stage>> {
+    let mut stages = stages.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(stage) = stages.get(path) {
+        stage.load().map_err(io::Error::other)?;
+        return Ok(Arc::clone(stage));
+    }
+    let stage = Arc::new(Stage::open(path.to_owned()).map_err(io::Error::other)?);
+    stages.insert(path.to_owned(), Arc::clone(&stage));
+    Ok(stage)
 }
 
 /// The security headers that every site gets, with the site's own on top. The
@@ -504,9 +554,9 @@ async fn serve(
     watcher: Watcher,
 ) {
     let shared = Arc::clone(shared);
-    let service = service_fn(move |request: Request<Incoming>| {
+    let service = service_fn(move |mut request: Request<Incoming>| {
         let shared = Arc::clone(&shared);
-        async move { Ok::<_, Infallible>(handle(&shared, &request, peer.ip(), is_secure).await) }
+        async move { Ok::<_, Infallible>(handle(&shared, &mut request, peer.ip(), is_secure).await) }
     });
     let mut builder = auto::Builder::new(TokioExecutor::new());
     builder
@@ -527,13 +577,16 @@ async fn serve(
 /// Answers a request and keeps a record of it.
 async fn handle<B>(
     shared: &Shared,
-    request: &Request<B>,
+    request: &mut Request<B>,
     client: IpAddr,
     is_secure: bool,
-) -> Response<Body> {
+) -> Response<Body>
+where
+    B: hyper::body::Body<Data = Bytes> + Unpin,
+{
     let started = Instant::now();
     let host = host_of(request);
-    let response = answer(shared, request, host.as_deref(), is_secure).await;
+    let response = answer(shared, request, host.as_deref(), client, is_secure).await;
     let took = started.elapsed();
 
     let status = response.status().as_u16();
@@ -550,6 +603,11 @@ async fn handle<B>(
         let value = request.headers().get(name);
         value.map_or("", |value| value.to_str().unwrap_or("?"))
     };
+    // The rest of this one is as good as a password.
+    let path = match request.uri().path() {
+        path if path.starts_with(PREVIEW) => PREVIEW,
+        path => path,
+    };
     let protocol = match request.version() {
         Version::HTTP_10 => "1.0",
         Version::HTTP_11 => "1.1",
@@ -562,7 +620,7 @@ async fn handle<B>(
             .text("http", protocol)
             .text("method", request.method().as_str())
             .text("host", host.as_deref().unwrap_or(""))
-            .text("path", request.uri().path())
+            .text("path", path)
             .number("status", status.into())
             .number("bytes", bytes)
             .number("us", u64::try_from(took.as_micros()).unwrap_or(u64::MAX))
@@ -574,10 +632,14 @@ async fn handle<B>(
 
 async fn answer<B>(
     shared: &Shared,
-    request: &Request<B>,
+    request: &mut Request<B>,
     host: Option<&str>,
+    client: IpAddr,
     is_secure: bool,
-) -> Response<Body> {
+) -> Response<Body>
+where
+    B: hyper::body::Body<Data = Bytes> + Unpin,
+{
     let uri = request.uri();
     let Some(host) = host else {
         return plain(StatusCode::BAD_REQUEST, "The request names no host.\n");
@@ -621,7 +683,28 @@ async fn answer<B>(
             response.headers_mut().insert(header::LOCATION, location);
         }
         response
+    } else if let Served::Stage(stage, config) = &site.source
+        && uri.path().starts_with(DEPLOY)
+    {
+        if is_secure || client.to_canonical().is_loopback() {
+            deploy::receive(
+                request,
+                main_name,
+                stage,
+                config,
+                &shared.nonces,
+                &shared.log,
+            )
+            .await
+        } else {
+            plain(StatusCode::FORBIDDEN, "Deploys need HTTPS.\n")
+        }
     } else {
+        let live = site.source.live();
+        if let Some(token) = uri.path().strip_prefix(PREVIEW) {
+            return deploy::switch(&live, token, is_secure);
+        }
+        let preview = deploy::previewed(&live, request.headers(), is_secure);
         let asked = Asked {
             method: request.method(),
             path: uri.path(),
@@ -629,7 +712,12 @@ async fn answer<B>(
             headers: request.headers(),
             origin: &origin,
         };
-        respond(&asked, &site.release, &site.redirects).await
+        let release = preview.as_ref().unwrap_or(&live.release);
+        let mut response = respond(&asked, release, &site.redirects).await;
+        if preview.is_some() {
+            deploy::mark_as_preview(&mut response);
+        }
+        response
     };
     let headers = response.headers_mut();
     for (name, value) in &site.headers {

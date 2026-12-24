@@ -1,0 +1,18 @@
+[package]
+name = "hotfoil-deploy"
+description = "Releases, the store that keeps them, and how HotFoil uploads them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+aws-lc-rs.workspace = true
+blake3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

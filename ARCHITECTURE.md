@@ -24,9 +24,9 @@ flowchart LR
 | `hotfoil-server` | Route tables, HTTP, TLS and certificates, dev reload, logs, metrics | Parse `.foil` | 1 |
 | `hotfoil` | CLI, file watching, wiring | Hold logic worth testing alone | 1 |
 | `hotfoil-assets` | Image sizes and encoding, compression, cache | Run on the hot rebuild path | 3 |
-| `hotfoil-deploy` | Store, manifests, deploy protocol, signing | Serve public traffic | 5 |
+| `hotfoil-deploy` | Store, manifests, signing | Speak HTTP | 5 |
 
-Later crates are created when their phase starts. Dependencies point one way: `hotfoil` → `compiler` → `syntax`. The server never depends on the compiler, so a serving-only build stays possible.
+Later crates are created when their phase starts. Dependencies point one way: `hotfoil` → `compiler` → `syntax`, and `hotfoil` → `server` → `deploy`. The server never depends on the compiler, so a serving-only build stays possible.
 
 ## Compiler
 
@@ -53,8 +53,9 @@ The compiler does not read files. Whoever calls it describes the images and font
 
 ```text
 /var/lib/hotfoil/<site>/
-  blobs/<blake3>            immutable file contents, plus .br and .gz variants
-  releases/<id>.json        path → blob hash, content type, headers
+  blobs/<2>/<62>            file contents by BLAKE3 hash, never changed
+  releases/<id>.json        path → hash and size
+  previews/<token>          the release that a preview shows
   current                   the active release id
 ```
 
@@ -76,9 +77,9 @@ A visitor may load the old HTML just before a swap and request its CSS just afte
 1. The client sends the release manifest.
 2. The server replies with the blob hashes it does not have.
 3. The client uploads those blobs. The server verifies each hash.
-4. The client commits. The server checks that every blob exists, syncs to disk, and swaps.
+4. The client commits with the manifest. The server checks that every blob exists, syncs to disk, and swaps.
 
-Each step can be repeated safely, and nothing is visible before step 4. Requests are signed with a per-user Ed25519 key, and include a timestamp and nonce to stop replay. Git push is a thin layer on top: a hook that builds and runs the same protocol.
+Each step can be repeated safely, and nothing is visible before step 4. Requests are signed with a per-user Ed25519 key, and include a timestamp and nonce to stop replay. Git push is a hook that runs `hotfoil deploy`. See [ADR 0009](docs/adr/0009-deploys.md).
 
 ## Dynamic features
 

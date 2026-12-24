@@ -3,6 +3,7 @@
 mod build;
 mod catalog;
 mod config;
+mod deploy;
 mod dev;
 mod parallel;
 mod project;
@@ -57,6 +58,48 @@ enum Command {
         #[arg(long)]
         config: Option<PathBuf>,
     },
+    /// Build a site and make it live on a server
+    Deploy {
+        #[command(flatten)]
+        target: TargetArguments,
+        /// Make a preview with an address of its own instead
+        #[arg(long)]
+        preview: bool,
+    },
+    /// Make an earlier release live again
+    Rollback {
+        #[command(flatten)]
+        target: TargetArguments,
+        /// The release, or else the one before the current one
+        #[arg(long)]
+        release: Option<String>,
+    },
+    /// List the releases on a server
+    Releases {
+        #[command(flatten)]
+        target: TargetArguments,
+    },
+    /// Show the public key for deploying, and make one if there is none
+    Key,
+}
+
+#[derive(clap::Args)]
+struct TargetArguments {
+    /// The directory that holds index.foil
+    #[arg(default_value = ".")]
+    dir: PathBuf,
+    /// The address of the site. The default is in its hotfoil.toml
+    #[arg(long, value_name = "URL")]
+    to: Option<String>,
+    /// Trust this root certificate instead of those of the system
+    #[arg(long, value_name = "FILE")]
+    ca: Option<PathBuf>,
+}
+
+impl From<TargetArguments> for deploy::Target {
+    fn from(TargetArguments { dir, to, ca }: TargetArguments) -> Self {
+        Self { dir, to, ca }
+    }
 }
 
 fn main() -> ExitCode {
@@ -67,6 +110,10 @@ fn main() -> ExitCode {
             config: Some(path), ..
         } => serve::configured(&path),
         Command::Serve { dir, port, .. } => serve::preview(&dir, port),
+        Command::Deploy { target, preview } => deploy::deploy(&target.into(), preview),
+        Command::Rollback { target, release } => deploy::roll_back(&target.into(), release),
+        Command::Releases { target } => deploy::releases(&target.into()),
+        Command::Key => deploy::key(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

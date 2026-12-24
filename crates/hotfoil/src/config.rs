@@ -4,9 +4,13 @@ use std::collections::{BTreeMap, HashSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
+
+use hotfoil_deploy::Retention;
 
 use hotfoil_server::{
-    Acme, HeaderName, HeaderValue, Host, Redirect, Release, ServerConfig, StatusCode, Tls,
+    Acme, Deployable, HeaderName, HeaderValue, Host, Redirect, Release, ServerConfig, Source,
+    StatusCode, Tls,
 };
 use serde::Deserialize;
 
@@ -57,7 +61,13 @@ struct AcmeTable {
 pub(crate) struct Site {
     #[serde(default)]
     hosts: Vec<String>,
-    root: PathBuf,
+    root: Option<PathBuf>,
+    store: Option<PathBuf>,
+    /// Names and public keys.
+    #[serde(default)]
+    deploy_keys: BTreeMap<String, String>,
+    keep_releases: Option<usize>,
+    keep_previews_days: Option<u32>,
     https: Option<bool>,
     certificate: Option<PathBuf>,
     key: Option<PathBuf>,
@@ -93,7 +103,8 @@ pub(crate) fn read(path: &Path) -> Result<Config, String> {
     let directory = path.parent().unwrap_or(Path::new(""));
     let resolve = |path: &mut PathBuf| *path = directory.join(&path);
     for site in &mut config.sites {
-        resolve(&mut site.root);
+        site.root.iter_mut().for_each(resolve);
+        site.store.iter_mut().for_each(resolve);
         site.certificate.iter_mut().for_each(resolve);
         site.key.iter_mut().for_each(resolve);
     }
@@ -134,6 +145,11 @@ impl Config {
                 return Err("a site with HTTPS needs `hosts`".into());
             }
             site.parts()?;
+            site.deployable()?;
+            let stores = self.sites.iter().filter(|other| other.store == site.store);
+            if site.store.is_some() && stores.count() > 1 {
+                return Err("two sites have the same `store`".into());
+            }
         }
         Ok(())
     }
@@ -166,7 +182,11 @@ impl Site {
     pub(crate) fn preview(root: &Path) -> Self {
         Self {
             hosts: Vec::new(),
-            root: root.to_owned(),
+            root: Some(root.to_owned()),
+            store: None,
+            deploy_keys: BTreeMap::new(),
+            keep_releases: None,
+            keep_previews_days: None,
             https: Some(false),
             certificate: None,
             key: None,
@@ -176,21 +196,61 @@ impl Site {
     }
 
     pub(crate) fn load(&self, has_acme: bool) -> Result<Host, String> {
-        let release = Release::load(&self.root).map_err(|error| format!("error: {error}"))?;
-        if release.is_empty() {
-            let root = self.root.display();
-            return Err(format!(
-                "error: {root} is empty; write a site there with `hotfoil build`"
-            ));
-        }
+        let source = match (&self.root, self.deployable()?) {
+            (_, Some(deployable)) => Source::Store(deployable),
+            (Some(root), None) => {
+                let release = Release::load(root).map_err(|error| format!("error: {error}"))?;
+                if release.is_empty() {
+                    return Err(format!(
+                        "error: {} is empty; write a site there with `hotfoil build`",
+                        root.display()
+                    ));
+                }
+                Source::Release(Arc::new(release))
+            }
+            // Checked when the file was read.
+            (None, None) => return Err("error: a site needs a `root` or a `store`".into()),
+        };
         let (headers, redirects) = self.parts()?;
         Ok(Host {
             names: self.hosts.clone(),
-            release: Arc::new(release),
+            source,
             redirects,
             headers,
             tls: self.tls(has_acme)?,
         })
+    }
+
+    /// How this site can be deployed, if its files come from a store.
+    fn deployable(&self) -> Result<Option<Deployable>, String> {
+        let options = self.keep_releases.is_some() || self.keep_previews_days.is_some();
+        let store = match (&self.root, &self.store) {
+            (Some(_), None) if self.deploy_keys.is_empty() && !options => return Ok(None),
+            (None, Some(store)) => store.clone(),
+            (Some(_), None) => {
+                return Err(
+                    "only a site with a `store` can be deployed, not one with a `root`".into(),
+                );
+            }
+            _ => return Err("a site needs a `root` or a `store`, and not both".into()),
+        };
+        let mut keys = Vec::new();
+        for (name, key) in &self.deploy_keys {
+            let key = key.parse().map_err(|_| {
+                format!(
+                    "the deploy key of `{name}` is not valid; `hotfoil key` shows the right one"
+                )
+            })?;
+            keys.push((name.clone(), key));
+        }
+        let mut keep = Retention::default();
+        if let Some(releases) = self.keep_releases {
+            keep.releases = releases;
+        }
+        if let Some(days) = self.keep_previews_days {
+            keep.previews = Duration::from_secs(u64::from(days) * 24 * 60 * 60);
+        }
+        Ok(Some(Deployable { store, keys, keep }))
     }
 
     fn tls(&self, has_acme: bool) -> Result<Tls, String> {
@@ -343,10 +403,12 @@ mod tests {
             .skip(1)
             .map(|rest| rest.split("```").next().unwrap().to_owned())
             .collect();
-        assert_eq!(blocks.len(), 3);
-        // The second continues the first.
+        assert_eq!(blocks.len(), 5);
+        // The second continues the first, and the fourth is another file.
         let options = blocks.remove(1);
         blocks[0].push_str(&options);
+        blocks.remove(2);
+        blocks[1] = blocks[1].replace('…', &"0".repeat(64));
         for block in blocks {
             assert_eq!(problem(&block), "", "{block}");
         }
@@ -383,6 +445,22 @@ mod tests {
             (
                 &format!("[acme]\naccept_terms = true\nstorage = \"s\"\n{site}"),
                 "a site with HTTPS needs `hosts`",
+            ),
+            (
+                "[[site]]\nhosts = [\"a.b\"]",
+                "a site needs a `root` or a `store`",
+            ),
+            (
+                &format!("{site}store = \"b\""),
+                "a site needs a `root` or a `store`",
+            ),
+            (
+                &format!("{site}deploy_keys = {{ me = \"x\" }}"),
+                "only a site with a `store` can be deployed",
+            ),
+            (
+                "[[site]]\nstore = \"b\"\ndeploy_keys = { me = \"x\" }",
+                "the deploy key of `me` is not valid",
             ),
             (
                 &format!("{site}headers = {{ \"a b\" = \"c\" }}"),

@@ -6,24 +6,31 @@
 
 mod acme;
 mod clock;
+mod deploy;
 mod dev;
 mod idle;
 mod log;
 mod metrics;
-mod public;
 mod release;
 mod respond;
 mod server;
 mod site;
 mod tls;
 
+/// Writes seconds since 1970 as `2026-12-23T21:51:04Z`.
+#[must_use]
+pub fn format_time(seconds: u64) -> String {
+    clock::format(i64::try_from(seconds).unwrap_or(0))
+}
+
 pub use acme::Acme;
+pub use deploy::{Deployable, authorization};
 pub use dev::{DevServer, Publisher};
+pub use hotfoil_deploy::{PublicFile, PublicFileError, public_files};
 pub use hyper::StatusCode;
 pub use hyper::header::{HeaderName, HeaderValue};
 pub use log::{Level, Log};
-pub use public::{PublicFile, PublicFileError, public_files};
-pub use release::Release;
+pub use release::{LoadError, Release};
 pub use respond::Redirect;
-pub use server::{Host, Server, ServerConfig, ServerHandle, Tls};
+pub use server::{Host, Server, ServerConfig, ServerHandle, Source, Tls};
 pub use site::Site;
