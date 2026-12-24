@@ -19,9 +19,9 @@ pub const MAX_DEPTH: usize = 256;
 /// first few, and finding the line of each one costs a scan of the file.
 pub const MAX_DIAGNOSTICS: usize = 100;
 
-const DIRECTIVES: [&str; 13] = [
-    "data", "else", "font", "for", "if", "markdown", "page", "pages", "props", "slot", "style",
-    "theme", "use",
+const DIRECTIVES: [&str; 14] = [
+    "data", "else", "font", "for", "head", "if", "markdown", "page", "pages", "props", "slot",
+    "style", "theme", "use",
 ];
 /// The directives that are part of the markup.
 const INNER_DIRECTIVES: [&str; 5] = ["else", "for", "if", "markdown", "slot"];
@@ -61,6 +61,7 @@ pub(crate) enum FrameKind {
     Root,
     Element,
     Page,
+    Head,
     Theme,
     Props,
     Style,
@@ -346,8 +347,12 @@ impl<'s> Parser<'s> {
             Some(b'A'..=b'Z') => self.call(line),
             Some(b'a'..=b'z' | b'.' | b'#') => self.element(line),
             _ => {
+                let help = match self.peek() {
+                    Some(b'<') => "write an element without `<` and `>`, such as `p \"text\"`",
+                    _ => "put text in double quotes",
+                };
                 self.report_char("expected an element, a directive or quoted text")
-                    .help("put text in double quotes");
+                    .help(help);
                 false
             }
         }
@@ -361,6 +366,13 @@ impl<'s> Parser<'s> {
         if !DIRECTIVES.contains(&name) {
             let report = self.report(start, end, format!("unknown directive `@{name}`"));
             match tags::closest(name, &DIRECTIVES) {
+                // Habits from other languages.
+                _ if matches!(name, "elseif" | "elif") => {
+                    report.help("put an `@if` inside `@else`")
+                }
+                _ if matches!(name, "import" | "include") => {
+                    report.help("include a component with `@use`");
+                }
                 Some(close) => report.help(format!("did you mean `@{close}`?")),
                 None => report.help(format!(
                     "the directives are `@{}`",
@@ -432,6 +444,14 @@ impl<'s> Parser<'s> {
                 }
                 self.ast.props_span = Some(span(start, end));
                 FrameKind::Props
+            }
+            "head" => {
+                if self.ast.head_span.is_some() {
+                    self.report(start, end, "a file can have only one `@head`");
+                    return false;
+                }
+                self.ast.head_span = Some(span(start, end));
+                FrameKind::Head
             }
             "slot" => {
                 if self.ast.slot_span.is_some() {
@@ -833,7 +853,9 @@ impl<'s> Parser<'s> {
             let report = self.report(start, end, format!("unknown `@page` key `{key}`"));
             match tags::closest(key, &PAGE_KEYS) {
                 Some(close) => report.help(format!("did you mean `{close}`?")),
-                None => report.help("the keys are `title`, `description` and `lang`"),
+                None => report.help(
+                    "the keys are `title`, `description` and `lang`; anything else goes in `@head`",
+                ),
             }
             return true;
         }
@@ -926,7 +948,9 @@ impl<'s> Parser<'s> {
         }
         if tag_end > start && !tags::is_known(tag) {
             let report = self.report(start, tag_end, format!("unknown tag `{tag}`"));
-            if let Some(close) = tags::closest_tag(tag) {
+            if tag == "svg" {
+                report.help("save the picture in `public`, and use `img src=/picture.svg`");
+            } else if let Some(close) = tags::closest_tag(tag) {
                 report.help(format!("did you mean `{close}`?"));
             }
         }
@@ -973,6 +997,16 @@ impl<'s> Parser<'s> {
                     self.value_outside_text();
                     return None;
                 }
+                Some(b'.' | b'#') => {
+                    let before = self.slice(0, self.pos);
+                    let head = before[before.rfind('\n').map_or(0, |at| at + 1)..].trim();
+                    let head = head.split(' ').next().unwrap_or_default();
+                    let rest = self.slice(self.pos, self.end);
+                    let name = rest.split(' ').next().unwrap_or_default();
+                    self.report_char("expected an attribute or quoted text")
+                        .help(format!("write it without a space, such as `{head}{name}`"));
+                    return None;
+                }
                 _ => {
                     self.report_char("expected an attribute or quoted text")
                         .help("put text in double quotes");
@@ -1002,6 +1036,14 @@ impl<'s> Parser<'s> {
                 }
                 _ => self.bare_value()?,
             });
+        } else if let Some(name) = name.strip_suffix(':') {
+            self.report(
+                start,
+                self.pos,
+                format!("expected a value right after `{name}`"),
+            )
+            .help(format!("write `{name}=value`, without a space"));
+            return None;
         } else if name.bytes().any(|b| b.is_ascii_uppercase()) {
             // Without this, `p Hello world` is a paragraph with two flags.
             self.report(
@@ -1065,8 +1107,13 @@ impl<'s> Parser<'s> {
             self.pos += 1;
             return true;
         }
+        let help = if self.src.as_bytes().get(start + 1) == Some(&b'{') {
+            "use one brace on each side; for a literal one, write `\\{`"
+        } else {
+            "for a literal brace, write `\\{`"
+        };
         self.report(start, start + 1, "expected `{name}`")
-            .help("for a literal brace, write `\\{`");
+            .help(help);
         false
     }
 
@@ -1191,6 +1238,7 @@ impl<'s> Parser<'s> {
             match kind {
                 FrameKind::Style => self.ast.first_style = Some(id),
                 FrameKind::GlobalStyle => self.ast.first_global = Some(id),
+                FrameKind::Head => self.ast.first_head = Some(id),
                 _ => self.ast.first_body = Some(id),
             }
         }

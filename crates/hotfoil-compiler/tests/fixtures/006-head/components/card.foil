@@ -1,0 +1,4 @@
+@head
+  link rel=preconnect href=https://example.com crossorigin
+
+hr

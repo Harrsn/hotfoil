@@ -7,13 +7,14 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use hotfoil_server::{
-    HeaderName, HeaderValue, Host, Log, Redirect, Release, Server, ServerConfig, ServerHandle,
-    Source, StatusCode, Tls,
+    DynamicRequest, DynamicResponse, DynamicRoute, HeaderName, HeaderValue, Host, Log, Redirect,
+    Release, Server, ServerConfig, ServerHandle, Source, StatusCode, Tls,
 };
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
@@ -684,7 +685,7 @@ fn requests_are_logged_and_counted() {
         server.http,
         "a.example",
         "/?token=secret",
-        "User-Agent: \"x\\\r\nReferer: http://r.example/\r\n",
+        "User-Agent: \"x\\\r\nReferer: http://r.example/a?token=secret#secret\r\n",
     );
     get(server.http, "a.example", "/none", "");
     let line = server.log.wait_for("\"status\":200");
@@ -696,7 +697,7 @@ fn requests_are_logged_and_counted() {
         "\"host\":\"a.example\"",
         "\"path\":\"/\"",
         "\"bytes\":4",
-        "\"referer\":\"http://r.example/\"",
+        "\"referer\":\"http://r.example/a\"",
         "\"agent\":\"\\\"x\\\\\"}",
     ] {
         assert!(line.contains(part), "{part} in {line}");
@@ -757,4 +758,151 @@ fn bad_input_does_not_stop_the_server() {
     let _ = stream.write_all(request("x", "/", &long).as_bytes());
     let _ = stream.read_to_end(&mut Vec::new());
     assert_eq!(get(server.http, "x", "/", "").1, "home");
+}
+
+/// Answers with the size of the body, and counts how often it is asked.
+fn measure(path: &str, max_body: usize, asked: &Arc<AtomicUsize>) -> DynamicRoute {
+    let asked = Arc::clone(asked);
+    DynamicRoute {
+        path: path.to_owned(),
+        max_body,
+        answer: Arc::new(move |request: DynamicRequest| {
+            asked.fetch_add(1, Ordering::Relaxed);
+            let len = request.body.len().to_string();
+            Box::pin(async move { DynamicResponse::new(StatusCode::OK, len) })
+        }),
+    }
+}
+
+/// Starts to send a body of `len` bytes, and sends only `sent` of them.
+fn begin_post(address: SocketAddr, path: &str, len: usize, sent: usize) -> TcpStream {
+    let mut stream = connect(address);
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: a.example\r\nConnection: close\r\nContent-Length: {len}\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).unwrap();
+    // The server may refuse it before reading everything.
+    let _ = stream.write_all(&vec![b'x'; sent]);
+    stream
+}
+
+#[test]
+fn bodies_are_whole_and_limited() {
+    const LARGE: usize = 32 * 1024 * 1024;
+    let root = directory("bodies");
+    put(&root, "index.html", "home");
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut site = host(&["a.example"], &root);
+    site.dynamic = vec![
+        measure("/small", 10, &asked),
+        measure("/large", LARGE, &asked),
+    ];
+    let server = start(vec![site]);
+    let post = |path, len, sent| {
+        let stream = begin_post(server.http, path, len, sent);
+        let (head, body) = exchange(stream, "");
+        (status(&head).to_owned(), String::from_utf8(body).unwrap())
+    };
+    assert_eq!(post("/small", 10, 10), ("200".into(), "10".into()));
+    assert_eq!(post("/small", 11, 11).0, "413");
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+
+    // All of these together would need more memory than there is for bodies.
+    let waiting: Vec<_> = (0..5)
+        .map(|_| begin_post(server.http, "/large", LARGE, LARGE - 1000))
+        .collect();
+    server.log.wait_for("\"status\":503");
+    assert_eq!(post("/small", 10, 10).0, "200");
+    drop(waiting);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut stream = begin_post(server.http, "/large", LARGE, LARGE);
+        let mut answer = String::new();
+        // One that is refused early can end with a reset, before the answer.
+        let _ = stream.read_to_string(&mut answer);
+        if answer.starts_with("HTTP/1.1 200 ") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the memory was not given back");
+    }
+}
+
+#[test]
+fn a_body_cut_off_over_http3_is_not_used() {
+    let root = directory("cut_off");
+    put(&root, "index.html", "home");
+    let (cert, key) = certificate(&["a.example"]);
+    put(&root, "../cut_off.pem", &cert);
+    put(&root, "../cut_off.key", &key);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut site = host(&["a.example"], &root);
+    site.dynamic = vec![measure("/f", 100, &asked)];
+    site.tls = Tls::Files {
+        certificate: root.join("../cut_off.pem"),
+        key: root.join("../cut_off.key"),
+    };
+    let server = start(vec![site]);
+    let address = server.https.unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let send = |finish: bool| {
+        runtime.block_on(async {
+            let mut tls = client_config(&cert);
+            tls.alpn_protocols = vec![b"h3".to_vec()];
+            let tls = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+            let mut endpoint = quinn::Endpoint::client((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+            endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(tls)));
+            let connection = endpoint.connect(address, "a.example").unwrap();
+            let connection = h3_quinn::Connection::new(connection.await.unwrap());
+            let (mut driver, mut sender) = h3::client::new(connection).await.unwrap();
+            let driver = tokio::spawn(async move {
+                std::future::poll_fn(|context| driver.poll_close(context)).await
+            });
+            let request = hyper::Request::post(format!("https://a.example:{}/f", address.port()));
+            let mut stream = sender
+                .send_request(request.body(()).unwrap())
+                .await
+                .unwrap();
+            stream.send_data("half".into()).await.unwrap();
+            if finish {
+                stream.finish().await.unwrap();
+            } else {
+                // Lets the server read what is there first.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                stream.stop_stream(h3::error::Code::H3_REQUEST_CANCELLED);
+            }
+            let response = stream.recv_response().await;
+            driver.abort();
+            response.map(|response| response.status().as_u16()).ok()
+        })
+    };
+    assert_ne!(send(false), Some(200));
+    server.log.wait_for("\"path\":\"/f\"");
+    assert_eq!(asked.load(Ordering::Relaxed), 0);
+    assert_eq!(send(true), Some(200));
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn certificates_leave_with_their_site() {
+    let root = directory("leaving");
+    put(&root, "index.html", "home");
+    let site = |name: &str| {
+        let (cert, key) = certificate(&[name]);
+        put(&root, &format!("../{name}.pem"), &cert);
+        put(&root, &format!("../{name}.key"), &key);
+        let mut site = host(&[name], &root);
+        site.tls = Tls::Files {
+            certificate: root.join(format!("../{name}.pem")),
+            key: root.join(format!("../{name}.key")),
+        };
+        site
+    };
+    let server = start(vec![site("a.example"), site("b.example")]);
+    let metrics = || get(server.metrics, "x", "/metrics", "").1;
+    assert!(metrics().contains("host=\"a.example\"") && metrics().contains("host=\"b.example\""));
+    server.handle.replace(vec![site("b.example")]).unwrap();
+    assert!(!metrics().contains("host=\"a.example\"") && metrics().contains("host=\"b.example\""));
 }
