@@ -22,19 +22,25 @@ brotli = { version = "9.1.6", default-features = false, features = ["std"] }
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 http-body-util = { version = "0.1.5", default-features = false, features = ["channel"] }
-hyper = { version = "1.13", default-features = false, features = ["http1", "server"] }
-hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
+hyper = { version = "1.13", default-features = false, features = ["http1", "http2", "server"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["http1", "http2", "server-auto", "server-graceful", "tokio"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+instant-acme = { version = "0.8.6", default-features = false, features = ["aws-lc-rs", "hyper-rustls", "rcgen"] }
 moxcms = "0.8.2"
 notify = "9.0"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 # Without `asm`, because that needs NASM to build and saves only a third.
 ravif = { version = "0.13.0", default-features = false }
-toml = { version = "1.2", default-features = false, features = ["parse", "std"] }
-tokio = { version = "1.55", default-features = false, features = ["fs", "io-util", "net", "rt", "sync", "time"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
+toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
+tokio = { version = "1.55", default-features = false, features = ["fs", "io-util", "net", "macros", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 
 # Development only. Plots and parallel analysis are off to keep the build small.
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
