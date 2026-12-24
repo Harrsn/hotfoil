@@ -8,6 +8,16 @@
 
 Cold means that the output directory and the tool's caches were deleted before each run.
 
+Result from December 2026, 1,000 posts and one list, 20 runs each, on the 4 cores (AMD EPYC 9V45) of a GitHub runner:
+
+| | Cold median | Cold p95 | Warm median | Warm p95 |
+|---|---|---|---|---|
+| HotFoil | 102 ms | 106 ms | 137 ms | 140 ms |
+| Zola 0.23.2 | 166 ms | 169 ms | 206 ms | 216 ms |
+| Hugo 0.171.0 | 279 ms | 294 ms | 327 ms | 377 ms |
+
+This is one small, text-only site. It says nothing about large ones, or about those with images or syntax highlighting. In a warm build, the old output is still there and has to be replaced.
+
 Published comparisons of static site generators contradict each other, and content, versions and caching often differ between them. Ours follow these rules:
 
 - Every tool renders the same content to equivalent HTML, and a script checks that it did.
