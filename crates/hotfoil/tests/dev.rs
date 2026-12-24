@@ -170,6 +170,27 @@ fn listings_follow_the_pages_they_mention() {
 }
 
 #[test]
+fn images_keep_their_size_up_to_date() {
+    let dir = directory("images_up_to_date");
+    let source = "@page\n  title: T\nimg src=/img/a.svg\n";
+    fs::write(dir.join("index.foil"), source).unwrap();
+    let dev = Dev::start(&dir);
+    assert!(
+        dev.get("/")
+            .contains("there is no image `public/img/a.svg`")
+    );
+
+    let svg = |width| format!("<svg width=\"{width}\" height=\"10\"/>");
+    fs::create_dir_all(dir.join("public/img")).unwrap();
+    fs::write(dir.join("public/img/a.svg"), svg(20)).unwrap();
+    eventually(&dev, "/", "src=\"/img/a.svg\" width=\"20\"");
+    fs::write(dir.join("public/img/a.svg"), svg(30)).unwrap();
+    eventually(&dev, "/", "src=\"/img/a.svg\" width=\"30\"");
+    fs::remove_file(dir.join("public/img/a.svg")).unwrap();
+    eventually(&dev, "/", "there is no image `public/img/a.svg`");
+}
+
+#[test]
 fn a_directory_that_does_not_exist_is_an_error() {
     let output = Command::new(env!("CARGO_BIN_EXE_hotfoil"))
         .args(["dev", "no-such-directory"])

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use hotfoil_syntax::{Ast, Prop, Span, closest, is_source_path, parse};
 
+use crate::assets::Assets;
 use crate::check;
 use crate::css::{Sheet, Suffix};
 use crate::data::{Data, DataFile, Shape, Table};
@@ -29,6 +30,7 @@ pub struct Library<'s> {
     pages: Vec<Index>,
     /// The paths of the pages in each directory that `@pages` names.
     listings: HashMap<&'s str, Vec<&'s str>>,
+    assets: Option<&'s Assets>,
 }
 
 /// Where a file is in the library.
@@ -112,9 +114,20 @@ pub struct Site<'s> {
     listed: HashMap<&'s str, Vec<&'s str>>,
     index: HashMap<&'s str, Index>,
     pages: Vec<Index>,
+    pub(crate) assets: Option<&'s Assets>,
 }
 
 impl<'s> Library<'s> {
+    /// Starts a library whose images and fonts are known. They are then checked
+    /// and optimized. Otherwise, everything is written as it is in the source.
+    #[must_use]
+    pub fn with_assets(assets: &'s Assets) -> Self {
+        Self {
+            assets: Some(assets),
+            ..Self::default()
+        }
+    }
+
     /// Adds a page, a `.foil` or `.md` file. `path` is relative to the site
     /// directory.
     pub fn add_page(&mut self, path: &'s str, source: &'s str) {
@@ -155,7 +168,7 @@ impl<'s> Library<'s> {
         } else if path.ends_with(".md") {
             let render_text = role != Role::Listed;
             self.markdown
-                .push(MarkdownFile::new(path, source, render_text));
+                .push(MarkdownFile::new(path, source, render_text, self.assets));
             Index::Markdown(self.markdown.len() - 1)
         } else {
             let result = parse(source);
@@ -262,6 +275,7 @@ impl<'s> Library<'s> {
                 continue;
             }
             let (imports, uses) = self.resolve(file, report);
+            self.check_fonts(file, report);
             let sources = self.resolve_data(file, &listing_index, report);
             resolved.push((imports, uses, sources));
         }
@@ -330,6 +344,7 @@ impl<'s> Library<'s> {
             listed: self.listings,
             index: self.index,
             pages: self.pages,
+            assets: self.assets,
         };
         site.check_themes(&mut reports);
 
@@ -351,6 +366,17 @@ impl<'s> Library<'s> {
             Ok(site)
         } else {
             Err(problems)
+        }
+    }
+
+    fn check_fonts(&self, file: &File<'s>, report: &mut Reporter) {
+        let Some(assets) = self.assets else {
+            return;
+        };
+        for font in &file.ast.fonts {
+            if assets.font(font.url).is_none() {
+                report.report(font.span, format!("there is no font `public{}`", font.url));
+            }
         }
     }
 
@@ -643,7 +669,7 @@ impl<'s> Site<'s> {
     pub fn pages(&self) -> impl Iterator<Item = (&'s str, Result<Page, Vec<Problem>>)> {
         self.pages.iter().map(|page| {
             let html = html::page(self, *page, &self.components(*page));
-            let result = html.map(|html| Page { html }).map_err(|failure| {
+            let result = html.map_err(|failure| {
                 let (path, source) = match failure.file {
                     Index::Markdown(i) => (self.markdown[i].path, self.markdown[i].source),
                     Index::Foil(i) => (self.files[i].file.path, self.files[i].file.source),
@@ -717,10 +743,10 @@ impl<'s> Site<'s> {
         }
     }
 
-    pub(crate) fn markdown_html(&self, path: &str) -> &str {
+    pub(crate) fn markdown_file(&self, path: &str) -> Option<&MarkdownFile<'s>> {
         match self.index.get(path) {
-            Some(Index::Markdown(i)) => &self.markdown[*i].html,
-            _ => "",
+            Some(Index::Markdown(i)) => Some(&self.markdown[*i]),
+            _ => None,
         }
     }
 

@@ -24,6 +24,8 @@ pub struct Ast<'s> {
     pub data: Vec<Data<'s>>,
     /// Every `@pages`, in source order.
     pub listings: Vec<Listing<'s>>,
+    /// Every `@font`, in source order.
+    pub fonts: Vec<Font<'s>>,
     /// The first `@style global` directive, if there is one.
     pub global_span: Option<Span>,
     /// Every `@props` entry, in source order.
@@ -244,6 +246,22 @@ pub struct Listing<'s> {
     /// The directory, relative to the site directory, without a `/` at either
     /// end. It has the same guarantees as [`Use::path`].
     pub directory: &'s str,
+}
+
+/// `@font "Inter" 100-900 italic from "/inter.woff2"`.
+#[derive(Clone, Copy, Debug)]
+pub struct Font<'s> {
+    /// The whole line.
+    pub span: Span,
+    /// The name for `font-family`: letters, digits, spaces and `-`.
+    pub family: &'s str,
+    /// The weight, or the lightest and heaviest of a variable font.
+    pub weight: Option<(u16, u16)>,
+    /// Whether it is for italics.
+    pub italic: bool,
+    /// Its address, which starts with `/` and ends with `.woff2`. After the
+    /// `/` it has the same guarantees as [`Use::path`].
+    pub url: &'s str,
 }
 
 /// `name: type` or `name: type = default` in `@props`.

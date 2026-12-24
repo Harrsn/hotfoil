@@ -11,9 +11,10 @@ pub struct PublicFile {
     pub url: String,
     /// Where it is, with every symlink resolved.
     pub path: PathBuf,
-    // Only for telling whether the file changed.
-    pub(crate) len: u64,
-    pub(crate) modified: Option<SystemTime>,
+    /// Its size in bytes when it was listed.
+    pub len: u64,
+    /// When it was last changed, if the file system keeps track.
+    pub modified: Option<SystemTime>,
 }
 
 /// Why [`public_files`] failed.

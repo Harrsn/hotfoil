@@ -1,17 +1,41 @@
 //! `hotfoil build`: write the site to a directory.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 use std::{fs, io};
 
+use hotfoil_assets::{Cache, avif, brotli, gzip};
+
+use crate::catalog::{Asset, AssetKind, contents};
+use crate::parallel;
 use crate::project::{Builder, PUBLIC, Project, count};
 use crate::say;
 
 /// Marks a directory as output, so that replacing it cannot delete anything
 /// that someone made by hand.
 const MARKER: &str = ".hotfoil-build";
+/// Where encoded images are kept, in the site directory.
+const CACHE: &str = ".hotfoil/cache";
 
-pub(crate) fn run(dir: &Path, out: &Path) -> Result<(), String> {
+/// Smaller files fit into one packet anyway.
+const WORTH_COMPRESSING: usize = 1024;
+const COMPRESSIBLE: [&str; 12] = [
+    "css",
+    "csv",
+    "html",
+    "ico",
+    "js",
+    "json",
+    "map",
+    "mjs",
+    "svg",
+    "txt",
+    "webmanifest",
+    "xml",
+];
+
+pub(crate) fn run(dir: &Path, out: &Path, compress: bool) -> Result<(), String> {
     let started = Instant::now();
     let source = dir
         .canonicalize()
@@ -20,17 +44,65 @@ pub(crate) fn run(dir: &Path, out: &Path) -> Result<(), String> {
         .map_err(|error| format!("error: cannot use {} as output: {error}", out.display()))?;
     check(&source, &target).map_err(|why| format!("error: {} {why}", out.display()))?;
 
-    let project = Builder::new(source).build(&[], &mut Vec::new())?;
-    write(&project, &target)
+    let cache = Arc::new(Cache::new(source.join(CACHE)));
+    let compile = || {
+        let mut builder = Builder::new(source.clone(), Some(Arc::clone(&cache)));
+        builder.build(&[], &mut Vec::new())
+    };
+    let mut project = compile()?;
+    let encoded = encode(&project.assets, &cache)?;
+    if encoded > 0 {
+        // Some may have come out larger than the original. Only now is it
+        // known which, and pages must not offer those.
+        project = compile()?;
+    }
+    write(&project, &cache, compress, &target)
         .map_err(|error| format!("error: cannot write {}: {error}", out.display()))?;
+    let encoded = match encoded {
+        0 => String::new(),
+        n => format!("encoded {}, ", count(n, "image")),
+    };
     say(&format!(
-        "Built {} and {} to {} in {:.1} ms",
+        "Built {} and {} to {}, {encoded}in {:.1} ms",
         count(project.pages.len(), "page"),
         count(project.files.len(), "public file"),
         out.display(),
         started.elapsed().as_secs_f64() * 1000.0
     ));
     Ok(())
+}
+
+/// Encodes every image that is not in the cache, and returns how many.
+fn encode(assets: &[Asset], cache: &Cache) -> Result<usize, String> {
+    let missing: Vec<_> = assets
+        .iter()
+        .filter_map(|asset| match &asset.kind {
+            AssetKind::Avif(key, width) if cache.get(key).is_none() => {
+                Some((&asset.from, key, *width))
+            }
+            _ => None,
+        })
+        .collect();
+    let results = parallel::map(&missing, |(from, key, width)| {
+        let bytes = contents(from).map_err(|error| error.to_string())?;
+        let encoded = avif(&bytes, *width).map_err(|error| error.to_string())?;
+        cache
+            .put(key, &encoded)
+            .map_err(|error| format!("cannot write to {CACHE}: {error}"))
+    });
+    let mut problems = Vec::new();
+    for ((from, ..), result) in missing.iter().zip(results) {
+        let result = result.unwrap_or_else(|| Err("the encoder crashed".to_owned()));
+        if let Err(reason) = result {
+            problems.push(format!("error: cannot encode {}: {reason}", from.display()));
+        }
+    }
+    problems.dedup();
+    if problems.is_empty() {
+        Ok(missing.len())
+    } else {
+        Err(problems.join("\n"))
+    }
 }
 
 /// Makes a path absolute and resolves symlinks, although its last parts may
@@ -77,7 +149,7 @@ fn check(source: &Path, target: &Path) -> Result<(), &'static str> {
 
 /// Writes everything next to `target`, then renames it into place. A failure
 /// at any point leaves the previous build as it was.
-fn write(project: &Project, target: &Path) -> io::Result<()> {
+fn write(project: &Project, cache: &Cache, compress: bool, target: &Path) -> io::Result<()> {
     let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
@@ -97,6 +169,30 @@ fn write(project: &Project, target: &Path) -> io::Result<()> {
         put(&new.0.join(file.url.trim_start_matches('/')), |path| {
             fs::copy(&file.path, path).map(drop)
         })?;
+    }
+    for asset in &project.assets {
+        let from = match &asset.kind {
+            AssetKind::Copy => asset.from.clone(),
+            AssetKind::Avif(key, _) => cache.get(key).ok_or(io::ErrorKind::NotFound)?,
+        };
+        put(&new.0.join(asset.url.trim_start_matches('/')), |path| {
+            fs::copy(&from, path).map(drop)
+        })?;
+    }
+    if compress {
+        let pages = project.pages.iter().map(|page| page.output());
+        let files = project.files.iter().map(|file| file.url.clone());
+        let paths: Vec<_> = pages
+            .chain(files)
+            .map(|path| new.0.join(path.trim_start_matches('/')))
+            .filter(|path| {
+                let extension = path.extension().and_then(|e| e.to_str());
+                extension.is_some_and(|e| COMPRESSIBLE.iter().any(|c| c.eq_ignore_ascii_case(e)))
+            })
+            .collect();
+        for result in parallel::map(&paths, |path| compress_file(path)) {
+            result.unwrap_or_else(|| Err(io::Error::other("compressing failed")))?;
+        }
     }
     fs::write(new.0.join(MARKER), "Written by `hotfoil build`.\n")?;
 
@@ -118,6 +214,26 @@ fn write(project: &Project, target: &Path) -> io::Result<()> {
             )));
         }
         return Err(error);
+    }
+    Ok(())
+}
+
+/// Writes `file.br` and `file.gz` next to a file, each if it is smaller.
+fn compress_file(path: &Path) -> io::Result<()> {
+    let bytes = fs::read(path)?;
+    if bytes.len() < WORTH_COMPRESSING {
+        return Ok(());
+    }
+    for (extension, packed) in [("br", brotli(&bytes)?), ("gz", gzip(&bytes)?)] {
+        if packed.len() < bytes.len() {
+            let mut name = path.as_os_str().to_owned();
+            name.push(".");
+            name.push(extension);
+            // One from `public/` stays as it is.
+            if !Path::new(&name).exists() {
+                fs::write(name, packed)?;
+            }
+        }
     }
     Ok(())
 }

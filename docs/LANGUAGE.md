@@ -104,6 +104,37 @@ Browsers resolve `var()` only in values, so elsewhere `$name` is not replaced:
 - an unclosed CSS string, comment or bracket, or a closing bracket with no opening one
 - a backslash at the end of the line
 
+## Images and fonts
+
+Images and fonts are files in `public/`. `/photo.jpg` is `public/photo.jpg`. If the file does not exist, that is an error.
+
+```foil
+img src=/photo.jpg alt="A trefoil knot"
+```
+
+An `img` gets its `width` and `height` from the file. If you set one of them, the other follows in proportion. An image from anywhere else needs both.
+
+`hotfoil build` also writes smaller AVIF versions of JPEG and PNG files, and the browser picks one:
+
+```html
+<picture><source type="image/avif" srcset="/_hotfoil/….avif 480w, /_hotfoil/….avif 960w" sizes="(max-width:960px) 100vw, 960px"><img src="/photo.jpg" alt="A trefoil knot" width="960" height="640"></picture>
+```
+
+`sizes` says how wide the image is on the page. The default is its `width`, or the window if that is narrower. Set it if your CSS makes the image smaller, such as `sizes=50vw`. With `loading=lazy`, newer browsers work it out by themselves. An `img` with its own `srcset`, or inside a `picture`, gets only its size.
+
+Pages with such images also get `:where(img){height:auto}` and `:where(picture){display:contents}`, which any CSS of yours overrides.
+
+Images in Markdown work in the same way and are always lazy. They have to be in `public/`.
+
+### `@font`
+
+```foil
+@font "Inter" 100-900 from "/fonts/inter.woff2"
+@font "Inter" 100-900 italic from "/fonts/inter-italic.woff2"
+```
+
+Declares a WOFF2 font for `font-family`. The weight is one number or a range, and both it and `italic` can be left out. The page loads the font early and shows its text in another one until then. It can be in a page or a component, such as the layout.
+
 ## Pages
 
 | File | Address |
@@ -291,13 +322,13 @@ Phase 1 output is fully determined, and the golden files in `crates/hotfoil-comp
 
 ## Grammar
 
-The rest of the line after `@use`, `@data`, `@pages`, `@markdown`, `@style`, `@for` and `@if`, and the inside of `@props`, are described above.
+The rest of the line after `@use`, `@data`, `@pages`, `@font`, `@markdown`, `@style`, `@for` and `@if`, and the inside of `@props`, are described above.
 
 ```ebnf
 file       = { line } ;
 line       = INDENT ( comment | directive | element | call | text ) NEWLINE ;
 comment    = "//" { any } ;
-directive  = "@" ( "page" | "theme" | "style" | "use" | "props" | "slot" | "data" | "for" | "if" | "else" | "markdown" | "pages" ) ;       (* body is its indented block *)
+directive  = "@" ( "page" | "theme" | "style" | "use" | "props" | "slot" | "data" | "for" | "if" | "else" | "markdown" | "pages" | "font" ) ;       (* body is its indented block *)
 element    = head { SP attr } [ SP text ] ;
 head       = tag { shorthand } | shorthand { shorthand } ;
 shorthand  = "." name | "#" name ;

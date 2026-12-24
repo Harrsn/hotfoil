@@ -18,9 +18,9 @@ Components, slots, data files, loops, conditions, Markdown, scoped CSS, multi-pa
 
 **Exit:** `examples/target-v1` builds; editing one component rebuilds only its dependents; `bench/` compares HotFoil with Hugo and Zola on identical content.
 
-## Phase 3: Assets
+## Phase 3: Assets (done)
 
-AVIF and WebP with responsive sizes, font handling, content hashing, Brotli and Zstandard precompression, build cache.
+AVIF with responsive sizes, font handling, content hashing, Brotli and gzip precompression, build cache.
 
 **Exit:** a warm build with unchanged images encodes nothing; `<img>` always ships with dimensions.
 

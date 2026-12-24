@@ -1,7 +1,9 @@
 //! The `hotfoil` command-line tool.
 
 mod build;
+mod catalog;
 mod dev;
+mod parallel;
 mod project;
 
 use std::io::Write;
@@ -37,13 +39,16 @@ enum Command {
         /// The directory to write, replaced as a whole
         #[arg(long, default_value = "dist")]
         out: PathBuf,
+        /// Also write a Brotli and a gzip version of each text file
+        #[arg(long)]
+        compress: bool,
     },
 }
 
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Dev { dir, port } => dev::run(&dir, port),
-        Command::Build { dir, out } => build::run(&dir, &out),
+        Command::Build { dir, out, compress } => build::run(&dir, &out, compress),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

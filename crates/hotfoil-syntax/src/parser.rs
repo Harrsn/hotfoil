@@ -2,8 +2,8 @@
 //! Quoted text is in `inline.rs`, style and theme lines in `css.rs`.
 
 use crate::ast::{
-    Ast, Attr, Call, Data, Element, Listing, Node, NodeId, NodeKind, Page, Prop, PropType, Str,
-    ThemeToken, Use,
+    Ast, Attr, Call, Data, Element, Font, Listing, Node, NodeId, NodeKind, Page, Prop, PropType,
+    Str, ThemeToken, Use,
 };
 use crate::{Diagnostic, Span, tags};
 
@@ -19,9 +19,9 @@ pub const MAX_DEPTH: usize = 256;
 /// first few, and finding the line of each one costs a scan of the file.
 pub const MAX_DIAGNOSTICS: usize = 100;
 
-const DIRECTIVES: [&str; 12] = [
-    "data", "else", "for", "if", "markdown", "page", "pages", "props", "slot", "style", "theme",
-    "use",
+const DIRECTIVES: [&str; 13] = [
+    "data", "else", "font", "for", "if", "markdown", "page", "pages", "props", "slot", "style",
+    "theme", "use",
 ];
 /// The directives that are part of the markup.
 const INNER_DIRECTIVES: [&str; 5] = ["else", "for", "if", "markdown", "slot"];
@@ -383,6 +383,7 @@ impl<'s> Parser<'s> {
             "data" => return self.data_directive(line),
             "pages" => return self.pages_directive(line),
             "markdown" => return self.markdown_directive(line),
+            "font" => return self.font_directive(line),
             "for" => return self.for_directive(line),
             "if" => {
                 let ok = self.if_directive(line);
@@ -586,6 +587,65 @@ impl<'s> Parser<'s> {
             return false;
         }
         self.push(NodeKind::Markdown { path }, line.content, self.end);
+        true
+    }
+
+    /// Reads the rest of `@font "Name" weight italic from "/file.woff2"`.
+    fn font_directive(&mut self, line: &Line) -> bool {
+        self.set_leaf(line, "`@font`");
+        let rest = self.slice(self.pos, self.end);
+        let parts = rest
+            .strip_prefix(" \"")
+            .and_then(|rest| rest.strip_suffix('"'))
+            .and_then(|rest| rest.split_once('"'))
+            .and_then(|(family, rest)| Some((family, rest.split_once(" from \"")?)));
+        let Some((family, (how, url))) = parts else {
+            self.report(
+                line.content,
+                self.end,
+                "expected `@font \"Name\" from \"/file.woff2\"`",
+            )
+            .help("for example `@font \"Inter\" 100-900 from \"/fonts/inter.woff2\"`");
+            return false;
+        };
+        let family_start = self.pos + 2;
+        let is_name = !family.trim().is_empty()
+            && family
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-'));
+        if !is_name {
+            let family_end = family_start + family.len();
+            self.report(family_start, family_end, "invalid font name")
+                .help("use letters, digits, spaces and `-`");
+            return false;
+        }
+        let how_start = family_start + family.len() + 1;
+        let mut words = how.split(' ').filter(|word| !word.is_empty()).peekable();
+        let weight = words.peek().and_then(|word| font_weight(word));
+        if weight.is_some() {
+            words.next();
+        }
+        let italic = words.next_if_eq(&"italic").is_some();
+        if words.next().is_some() {
+            self.report(how_start, how_start + how.len(), "invalid font style")
+                .help("write a weight such as `400` or `100-900`, then `italic` if it is");
+            return false;
+        }
+        let is_url = url
+            .strip_prefix('/')
+            .is_some_and(|path| is_source_path(path, ".woff2"));
+        if !is_url {
+            self.report(self.end - 1 - url.len(), self.end - 1, "invalid font address")
+                .help("put a `.woff2` file in `public` and write its path there, such as `/fonts/inter.woff2`");
+            return false;
+        }
+        self.ast.fonts.push(Font {
+            span: span(line.content, self.end),
+            family,
+            weight,
+            italic,
+            url,
+        });
         true
     }
 
@@ -1286,6 +1346,17 @@ pub(crate) fn is_value_byte(b: u8) -> bool {
 /// Whether `name` can name a prop, data or an item.
 fn is_value_name(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_lowercase()) && name.bytes().all(is_value_byte)
+}
+
+/// `400`, or `100-900` for a variable font.
+fn font_weight(word: &str) -> Option<(u16, u16)> {
+    let one = |text: &str| {
+        let weight = text.parse().ok()?;
+        (1..=1000).contains(&weight).then_some(weight)
+    };
+    let (light, heavy) = word.split_once('-').unwrap_or((word, word));
+    let (light, heavy) = (one(light)?, one(heavy)?);
+    (light <= heavy).then_some((light, heavy))
 }
 
 /// Whether `path` is a name with any number of fields, such as `shop.coffees`.

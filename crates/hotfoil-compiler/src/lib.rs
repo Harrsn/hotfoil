@@ -8,6 +8,7 @@
 //! Each file is parsed and checked once, however many pages use it. Writing a
 //! page is a second walk that starts from files known to be correct.
 
+mod assets;
 mod check;
 mod css;
 mod data;
@@ -19,6 +20,7 @@ mod report;
 
 use hotfoil_syntax::Diagnostic;
 
+pub use assets::{Assets, Image};
 pub use library::{Dependencies, Library, Site};
 pub use report::Problem;
 
@@ -32,6 +34,9 @@ pub const MAX_PAGE_BYTES: usize = 64 * 1024 * 1024;
 pub struct Page {
     /// The complete HTML document, styles included.
     pub html: String,
+    /// The addresses of its images and fonts, as they are in [`Assets`]. The
+    /// page has to be compiled again when one of them changes.
+    pub assets: Vec<String>,
 }
 
 /// The address of a page, from its path in the site directory.
@@ -69,8 +74,12 @@ pub fn compile(source: &str) -> Result<Page, Vec<Diagnostic>> {
                 .map(|(_, page)| page)
                 .collect::<Result<Vec<_>, _>>()
         })
-        .map(|pages| Page {
-            html: pages.into_iter().map(|page| page.html).collect(),
+        .map(|mut pages| {
+            // There is exactly one.
+            pages.pop().unwrap_or(Page {
+                html: String::new(),
+                assets: Vec::new(),
+            })
         })
         .map_err(|problems| problems.into_iter().map(|p| p.diagnostic).collect())
 }
