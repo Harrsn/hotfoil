@@ -596,3 +596,52 @@ fn global_styles_are_not_scoped_and_come_first() {
     assert!(style.contains("{e:f}p{a:b}</style>"));
     assert!(html.contains(" y\"></p>"));
 }
+
+#[test]
+fn head_of_a_component_uses_the_values_of_each_call() {
+    let component = "\
+@props
+  n: number
+
+@head
+  meta name=n content={n}
+i
+";
+    let html = html(
+        "@head\n  meta name=n content=0\nC n=2\nC n=1\nC n=2",
+        component,
+    );
+    assert!(
+        html.contains(
+            "</title><meta name=\"n\" content=\"0\"><meta name=\"n\" content=\"2\">\
+             <meta name=\"n\" content=\"1\"></head><body><i></i><i></i><i></i></body>"
+        ),
+        "{html}"
+    );
+    for (line, what) in [("C", "`C`"), ("@slot", "`@slot`")] {
+        let component = format!("@use \"d.foil\" as C\n@head\n  {line}\ni");
+        let page = format!("{HEAD}C");
+        let files = [
+            ("page.foil", page.as_str()),
+            ("c.foil", &component),
+            ("d.foil", "i"),
+        ];
+        assert_eq!(
+            list(&files, 3),
+            [format!(
+                "c.foil:3:3: {what} cannot be in `@head` | \
+                 it holds only `meta` and `link`, and `@if` and `@for` around them"
+            )]
+        );
+    }
+}
+
+#[test]
+fn head_counts_toward_the_size_of_a_page() {
+    let long = "x".repeat(1024 * 1024);
+    let calls: String = (0..70).map(|i| format!("C n={i}\n")).collect();
+    let component = format!("@props\n  n: number\n@head\n  meta name={{n}} content={long}\n");
+    let found = problems(&calls, &component);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].contains("larger than 64 MiB"), "{found:?}");
+}

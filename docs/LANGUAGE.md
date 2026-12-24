@@ -1,6 +1,6 @@
 # The HotFoil language
 
-This is the normative reference for what works today. Anything not described here is an error, so later versions can add syntax without breaking existing sites. What is still to come in Phase 2 is listed at the end.
+This is the normative reference for what works today. Anything not described here is an error, so later versions can add syntax without breaking existing sites.
 
 ## Files and lines
 
@@ -29,7 +29,7 @@ Tags, names and attribute names are ASCII. Attribute names ignore case when chec
 
 An element can have text and children; the text comes first. A line holding only a quoted string is a text node.
 
-These are errors: an unknown tag, a void element (`img`, `br`, `input` and so on) with content, a duplicate attribute, `class=` alongside `.class`, and `id=` alongside `#id`. `html`, `head`, `body`, `title`, `meta` and `base` are errors because the compiler writes them. `script` and `style` are errors too: use `@style`, and scripts are not supported yet.
+These are errors: an unknown tag, a void element (`img`, `br`, `input` and so on) with content, a duplicate attribute, `class=` alongside `.class`, and `id=` alongside `#id`. `html`, `head`, `body`, `title`, `meta` and `base` are errors because the compiler writes them; [`@head`](#head-at-most-once) is for tags of your own. `script` and `style` are errors too: use `@style`, and scripts are not supported yet.
 
 ### Whitespace
 
@@ -73,6 +73,23 @@ One `key: value` per line. The value is the rest of the line, trimmed and taken 
 | `title` | Required |
 | `description` | Optional |
 | `lang` | Optional, defaults to `en` |
+
+### `@head` (at most once)
+
+Holds `meta` and `link` elements for the `<head>` of the page, such as an icon, or what other sites show when someone shares the page.
+
+```foil
+@head
+  link rel=icon href=/favicon.svg
+  meta property=og:title content="Two coffees"
+  meta property=og:image content=https://example.com/coffees.png
+```
+
+- It can be in a page or a component. In a layout, it can use props, `@if` and `@for`, so one `@head` is enough for a whole site. Markdown pages get theirs from their layout.
+- A page's own tags come first, then those of components, in the order in which they are used. The same tag is written only once.
+- A `link` needs `rel` and `href`. A `meta` needs `content`, and `name` or `property`.
+- `charset`, `viewport` and `description` are errors, because the compiler writes them. `http-equiv` is an error too: headers and redirects belong in the configuration of the server.
+- Nobody checks what a tag means. For `og:image`, most sites want a full address that starts with `https://`.
 
 ### `@theme` (at most once)
 
@@ -312,9 +329,9 @@ If only some items have it, `@if` and `@for` treat it as empty where it is missi
 
 ## Output
 
-Phase 1 output is fully determined, and the golden files in `crates/hotfoil-compiler/tests/fixtures` pin it.
+Output is fully determined, and the golden files in `crates/hotfoil-compiler/tests/fixtures` pin it.
 
-- The document is `<!doctype html><html lang="…"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>…</title>`, then the description `<meta>` if set, then one `<style>` if there is any CSS (`@theme`, then `@style global`, then `@style`; within each, the components that are used, each after those it uses, then the page itself), then `</head><body>…</body></html>`. No trailing newline.
+- The document is `<!doctype html><html lang="…"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>…</title>`, then the description `<meta>` if set, then the tags from `@head`, then a preload for each font, then one `<style>` if there is any CSS (`@theme`, then `@style global`, then `@style`; within each, the components that are used, each after those it uses, then the page itself), then `</head><body>…</body></html>`. No trailing newline.
 - Attributes are written `id`, then `class`, then the rest in source order, whether `id` and `class` come from shorthand or are written out. Values are always double-quoted. Flags are written bare. Void elements have no trailing slash.
 - Text escapes `&` and `<`. Attribute values escape `&`, `<` and `"`.
 - CSS is written as `selector{prop:value;prop:value}`. A semicolon separates a declaration from whatever follows it in the same block, and there is none before `}`. Selectors and values are otherwise unchanged.
@@ -328,7 +345,7 @@ The rest of the line after `@use`, `@data`, `@pages`, `@font`, `@markdown`, `@st
 file       = { line } ;
 line       = INDENT ( comment | directive | element | call | text ) NEWLINE ;
 comment    = "//" { any } ;
-directive  = "@" ( "page" | "theme" | "style" | "use" | "props" | "slot" | "data" | "for" | "if" | "else" | "markdown" | "pages" | "font" ) ;       (* body is its indented block *)
+directive  = "@" ( "page" | "head" | "theme" | "style" | "use" | "props" | "slot" | "data" | "for" | "if" | "else" | "markdown" | "pages" | "font" ) ;       (* body is its indented block *)
 element    = head { SP attr } [ SP text ] ;
 head       = tag { shorthand } | shorthand { shorthand } ;
 shorthand  = "." name | "#" name ;

@@ -8,6 +8,9 @@ Everything at once
 @page
   title: The "title"
 
+@head
+  link rel=icon href=/i.svg
+
 @style global
   a:hover .b
     color: $ink
@@ -39,6 +42,16 @@ b "last"
     (entry
       name: (key)
       value: (value)))
+  (directive
+    name: (keyword)
+    (element
+      tag: (tag)
+      (attribute
+        name: (attribute_name)
+        value: (bare))
+      (attribute
+        name: (attribute_name)
+        value: (bare))))
   (style
     (keyword)
     (word)
