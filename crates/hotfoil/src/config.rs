@@ -1,0 +1,421 @@
+//! The configuration file of the production server.
+
+use std::collections::{BTreeMap, HashSet};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use hotfoil_server::{
+    Acme, HeaderName, HeaderValue, Host, Redirect, Release, ServerConfig, StatusCode, Tls,
+};
+use serde::Deserialize;
+
+const LETS_ENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Config {
+    #[serde(default)]
+    listen: Listen,
+    acme: Option<AcmeTable>,
+    #[serde(rename = "site", default)]
+    sites: Vec<Site>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct Listen {
+    http: SocketAddr,
+    https: SocketAddr,
+    metrics: Option<SocketAddr>,
+}
+
+impl Default for Listen {
+    fn default() -> Self {
+        // On Linux and macOS this takes IPv4 as well.
+        Self {
+            http: SocketAddr::from(([0; 16], 80)),
+            https: SocketAddr::from(([0; 16], 443)),
+            metrics: None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AcmeTable {
+    #[serde(default)]
+    accept_terms: bool,
+    email: Option<String>,
+    storage: PathBuf,
+    directory: Option<String>,
+    ca: Option<PathBuf>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Site {
+    #[serde(default)]
+    hosts: Vec<String>,
+    root: PathBuf,
+    https: Option<bool>,
+    certificate: Option<PathBuf>,
+    key: Option<PathBuf>,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    #[serde(default)]
+    redirects: Vec<RedirectTable>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RedirectTable {
+    from: String,
+    to: String,
+    #[serde(default = "permanent")]
+    status: u16,
+}
+
+fn permanent() -> u16 {
+    308
+}
+
+/// Reads and checks a file. Paths in it are relative to where it is.
+pub(crate) fn read(path: &Path) -> Result<Config, String> {
+    let name = path.display();
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| format!("error: cannot read {name}: {error}"))?;
+    let mut config: Config =
+        toml::from_str(&text).map_err(|error| format!("error: in {name}: {error}"))?;
+    config
+        .check()
+        .map_err(|error| format!("error: in {name}: {error}"))?;
+    let directory = path.parent().unwrap_or(Path::new(""));
+    let resolve = |path: &mut PathBuf| *path = directory.join(&path);
+    for site in &mut config.sites {
+        resolve(&mut site.root);
+        site.certificate.iter_mut().for_each(resolve);
+        site.key.iter_mut().for_each(resolve);
+    }
+    if let Some(acme) = &mut config.acme {
+        resolve(&mut acme.storage);
+        acme.ca.iter_mut().for_each(resolve);
+    }
+    Ok(config)
+}
+
+impl Config {
+    fn check(&self) -> Result<(), String> {
+        if self.sites.is_empty() {
+            return Err("there is no `[[site]]`".into());
+        }
+        if self.acme.as_ref().is_some_and(|acme| !acme.accept_terms) {
+            return Err("`[acme]` needs `accept_terms = true`, which means that you agree to the terms of the certificate authority".into());
+        }
+        let mut names = HashSet::new();
+        let mut unnamed = 0;
+        for site in &self.sites {
+            for host in &site.hosts {
+                if !is_host(host) {
+                    return Err(format!(
+                        "`{host}` is not a host name; write it in lowercase and without a port"
+                    ));
+                }
+                if !names.insert(host) {
+                    return Err(format!("`{host}` belongs to two sites"));
+                }
+            }
+            unnamed += usize::from(site.hosts.is_empty());
+            if unnamed > 1 {
+                return Err("only one site can be without `hosts`".into());
+            }
+            let secure = site.tls(self.acme.is_some())? != Tls::Off;
+            if secure && site.hosts.is_empty() {
+                return Err("a site with HTTPS needs `hosts`".into());
+            }
+            site.parts()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn server(&self) -> ServerConfig {
+        ServerConfig {
+            http: Some(self.listen.http),
+            https: Some(self.listen.https),
+            metrics: self.listen.metrics,
+            acme: self.acme.as_ref().map(|acme| Acme {
+                directory: acme.directory.as_deref().unwrap_or(LETS_ENCRYPT).to_owned(),
+                email: acme.email.clone(),
+                storage: acme.storage.clone(),
+                root: acme.ca.clone(),
+            }),
+        }
+    }
+
+    /// Loads every site into memory.
+    pub(crate) fn hosts(&self) -> Result<Vec<Host>, String> {
+        let has_acme = self.acme.is_some();
+        self.sites.iter().map(|site| site.load(has_acme)).collect()
+    }
+}
+
+type Headers = Vec<(HeaderName, Option<HeaderValue>)>;
+
+impl Site {
+    /// A site without a configuration file.
+    pub(crate) fn preview(root: &Path) -> Self {
+        Self {
+            hosts: Vec::new(),
+            root: root.to_owned(),
+            https: Some(false),
+            certificate: None,
+            key: None,
+            headers: BTreeMap::new(),
+            redirects: Vec::new(),
+        }
+    }
+
+    pub(crate) fn load(&self, has_acme: bool) -> Result<Host, String> {
+        let release = Release::load(&self.root).map_err(|error| format!("error: {error}"))?;
+        if release.is_empty() {
+            let root = self.root.display();
+            return Err(format!(
+                "error: {root} is empty; write a site there with `hotfoil build`"
+            ));
+        }
+        let (headers, redirects) = self.parts()?;
+        Ok(Host {
+            names: self.hosts.clone(),
+            release: Arc::new(release),
+            redirects,
+            headers,
+            tls: self.tls(has_acme)?,
+        })
+    }
+
+    fn tls(&self, has_acme: bool) -> Result<Tls, String> {
+        match (&self.certificate, &self.key, self.https) {
+            (Some(certificate), Some(key), None | Some(true)) => Ok(Tls::Files {
+                certificate: certificate.clone(),
+                key: key.clone(),
+            }),
+            (None, None, Some(false)) => Ok(Tls::Off),
+            (None, None, _) if has_acme => Ok(Tls::Acme),
+            (None, None, None) => Ok(Tls::Off),
+            (None, None, Some(true)) => {
+                Err("a site has `https = true`, but neither a `certificate` nor `[acme]`".into())
+            }
+            (Some(_), Some(_), Some(false)) => {
+                Err("a site has a `certificate` and `https = false`".into())
+            }
+            _ => Err("`certificate` and `key` belong together".into()),
+        }
+    }
+
+    fn parts(&self) -> Result<(Headers, Vec<Redirect>), String> {
+        let headers = self.headers.iter().map(|(name, value)| {
+            let bad = || format!("`{name}: {value}` is not a valid header");
+            let parsed: HeaderName = name.parse().map_err(|_| bad())?;
+            let value = match value.as_str() {
+                "" => None,
+                value => Some(HeaderValue::from_str(value).map_err(|_| bad())?),
+            };
+            // These follow from the response, and a wrong one breaks it.
+            let ours = [
+                "connection",
+                "content-encoding",
+                "content-length",
+                "content-range",
+                "transfer-encoding",
+            ];
+            if ours.contains(&parsed.as_str()) {
+                return Err(format!("the header `{name}` cannot be set"));
+            }
+            Ok((parsed, value))
+        });
+        let redirects = self.redirects.iter().map(|redirect| {
+            let RedirectTable { from, to, status } = redirect;
+            let star_is_last = |text: &str| !text.trim_end_matches('*').contains('*');
+            let is_path = |text: &str| text.starts_with('/') && !text.starts_with("//");
+            let valid = is_path(from)
+                && (is_path(to) || to.starts_with("https://") || to.starts_with("http://"))
+                && star_is_last(from)
+                && star_is_last(to)
+                && !from.ends_with("**")
+                && !to.ends_with("**")
+                && (from.ends_with('*') || !to.ends_with('*'))
+                && from != to
+                && from.bytes().chain(to.bytes()).all(|b| b.is_ascii_graphic());
+            if !valid {
+                return Err(format!(
+                    "cannot redirect from `{from}` to `{to}`; `from` is a path, `to` is a path or URL, and each can end with `*`"
+                ));
+            }
+            let status = StatusCode::from_u16(*status)
+                .ok()
+                .filter(|status| matches!(status.as_u16(), 301 | 302 | 307 | 308))
+                .ok_or("a redirect has the status 301, 302, 307 or 308")?;
+            Ok(Redirect {
+                from: from.clone(),
+                to: to.clone(),
+                status,
+            })
+        });
+        Ok((
+            headers.collect::<Result<_, String>>()?,
+            redirects.collect::<Result<_, String>>()?,
+        ))
+    }
+}
+
+fn is_host(host: &str) -> bool {
+    host.len() <= 253
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn problem(text: &str) -> String {
+        match toml::from_str::<Config>(text) {
+            Ok(config) => config.check().err().unwrap_or_default(),
+            Err(error) => error.message().to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_full_example() {
+        let config: Config = toml::from_str(
+            r#"
+            [listen]
+            http = "0.0.0.0:8080"
+            metrics = "127.0.0.1:9600"
+
+            [acme]
+            accept_terms = true
+            storage = "/var/lib/hotfoil"
+
+            [[site]]
+            hosts = ["example.com", "www.example.com"]
+            root = "dist"
+
+            [site.headers]
+            X-Frame-Options = "DENY"
+            Referrer-Policy = ""
+
+            [[site.redirects]]
+            from = "/old/*"
+            to = "/new/*"
+            status = 301
+
+            [[site]]
+            hosts = ["plain.example.com"]
+            root = "other"
+            https = false
+            "#,
+        )
+        .unwrap();
+        config.check().unwrap();
+        assert_eq!(config.sites[0].tls(true), Ok(Tls::Acme));
+        assert_eq!(config.sites[1].tls(true), Ok(Tls::Off));
+        let (headers, redirects) = config.sites[0].parts().unwrap();
+        assert_eq!(headers.len(), 2);
+        assert!(headers.iter().any(|(_, value)| value.is_none()));
+        assert_eq!(redirects[0].status, StatusCode::MOVED_PERMANENTLY);
+        let server = config.server();
+        assert_eq!(server.acme.unwrap().directory, LETS_ENCRYPT);
+        assert_eq!(server.https.unwrap().port(), 443);
+    }
+
+    #[test]
+    fn the_examples_in_the_documentation_work() {
+        let text = include_str!("../../../docs/SERVER.md").replace("\r\n", "\n");
+        let mut blocks: Vec<_> = text
+            .split("```toml\n")
+            .skip(1)
+            .map(|rest| rest.split("```").next().unwrap().to_owned())
+            .collect();
+        assert_eq!(blocks.len(), 3);
+        // The second continues the first.
+        let options = blocks.remove(1);
+        blocks[0].push_str(&options);
+        for block in blocks {
+            assert_eq!(problem(&block), "", "{block}");
+        }
+    }
+
+    #[test]
+    fn problems() {
+        let site = "[[site]]\nroot = \"a\"\n";
+        for (text, expected) in [
+            ("", "there is no `[[site]]`"),
+            ("[[site]]\nroot = \"a\"\nhost = 1", "unknown field `host`"),
+            (
+                &format!("{site}hosts = [\"A.b\"]"),
+                "`A.b` is not a host name",
+            ),
+            (
+                &format!("{site}hosts = [\"a.b:80\"]"),
+                "`a.b:80` is not a host name",
+            ),
+            (
+                &format!("{site}hosts = [\"a.b\"]\n{site}hosts = [\"a.b\"]"),
+                "`a.b` belongs to two sites",
+            ),
+            (&format!("{site}{site}"), "only one site can be without"),
+            (&format!("{site}https = true"), "a site has `https = true`"),
+            (
+                &format!("{site}key = \"k\""),
+                "`certificate` and `key` belong together",
+            ),
+            (
+                &format!("[acme]\nstorage = \"s\"\n{site}"),
+                "`[acme]` needs `accept_terms = true`",
+            ),
+            (
+                &format!("[acme]\naccept_terms = true\nstorage = \"s\"\n{site}"),
+                "a site with HTTPS needs `hosts`",
+            ),
+            (
+                &format!("{site}headers = {{ \"a b\" = \"c\" }}"),
+                "`a b: c` is not a valid header",
+            ),
+            (
+                &format!("{site}headers = {{ Content-Length = \"3\" }}"),
+                "the header `Content-Length` cannot be set",
+            ),
+            (
+                &format!("{site}redirects = [{{ from = \"/a\", to = \"/b\", status = 200 }}]"),
+                "a redirect has the status",
+            ),
+        ] {
+            let found = problem(text);
+            assert!(found.starts_with(expected), "{text}\n{found}");
+        }
+        for (from, to) in [
+            ("a", "/b"),
+            ("/a", "b"),
+            ("/a", "//evil.example"),
+            ("/a", "/b/*"),
+            ("/*/a", "/b"),
+            ("/a**", "/b"),
+            ("/a", "/a"),
+            ("/a b", "/c"),
+            ("/a", "javascript:x"),
+        ] {
+            let text = format!("{site}redirects = [{{ from = {from:?}, to = {to:?} }}]");
+            assert!(
+                problem(&text).starts_with("cannot redirect from"),
+                "{from} {to}"
+            );
+        }
+    }
+}

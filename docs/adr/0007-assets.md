@@ -4,10 +4,10 @@
 
 ## Which image formats
 
-The roadmap said AVIF and WebP. The only maintained WebP encoder in Rust is lossless, and the usual one is a C library, which would end the promise of a build with nothing but `cargo`.
+The roadmap said AVIF and WebP. The WebP encoder of the `image` crate is lossless only, and the usual one for photos is a C library.
 
 **A. AVIF, with the original as the fallback.** Every current browser reads AVIF. An older one gets the original file.
-**B. AVIF and WebP through libwebp.** Somewhat smaller files for browsers from before 2024, for a C compiler in every build.
+**B. AVIF and WebP through libwebp.** Somewhat smaller files for browsers from before 2024, for a large C library in every build.
 
 A. The encoder is `ravif`, which is Rust throughout. Its assembly needs NASM and made it 1.5 times as fast in our measurement (2.8 instead of 4.2 seconds for a 1920-pixel image on one core), so it stays off. The cache matters far more.
 

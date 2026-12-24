@@ -2,9 +2,11 @@
 
 mod build;
 mod catalog;
+mod config;
 mod dev;
 mod parallel;
 mod project;
+mod serve;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -43,12 +45,28 @@ enum Command {
         #[arg(long)]
         compress: bool,
     },
+    /// Serve built sites in production, or preview one
+    Serve {
+        /// A directory that `hotfoil build` wrote, to preview it
+        #[arg(default_value = "dist", conflicts_with = "config")]
+        dir: PathBuf,
+        /// The port on 127.0.0.1 for the preview, or 0 for any free one
+        #[arg(long, default_value_t = 4601, conflicts_with = "config")]
+        port: u16,
+        /// Serve the sites in this configuration file instead
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Dev { dir, port } => dev::run(&dir, port),
         Command::Build { dir, out, compress } => build::run(&dir, &out, compress),
+        Command::Serve {
+            config: Some(path), ..
+        } => serve::configured(&path),
+        Command::Serve { dir, port, .. } => serve::preview(&dir, port),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

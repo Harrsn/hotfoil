@@ -21,7 +21,7 @@ flowchart LR
 |---|---|---|---|
 | `hotfoil-syntax` | Lexer, parser, AST, spans, diagnostics | Do I/O, or know more of HTML than its element names | 1 |
 | `hotfoil-compiler` | Resolution, lowering, optimization, HTML and CSS output | Do I/O | 1 |
-| `hotfoil-server` | Route table, HTTP, dev reload, later TLS | Parse `.foil` | 1 |
+| `hotfoil-server` | Route tables, HTTP, TLS and certificates, dev reload, logs, metrics | Parse `.foil` | 1 |
 | `hotfoil` | CLI, file watching, wiring | Hold logic worth testing alone | 1 |
 | `hotfoil-assets` | Image sizes and encoding, compression, cache | Run on the hot rebuild path | 3 |
 | `hotfoil-deploy` | Store, manifests, deploy protocol, signing | Serve public traffic | 5 |
@@ -53,7 +53,7 @@ The compiler does not read files. Whoever calls it describes the images and font
 
 ```text
 /var/lib/hotfoil/<site>/
-  blobs/<blake3>            immutable file contents, plus .br and .zst variants
+  blobs/<blake3>            immutable file contents, plus .br and .gz variants
   releases/<id>.json        path → blob hash, content type, headers
   current                   the active release id
 ```
@@ -65,9 +65,10 @@ A visitor may load the old HTML just before a swap and request its CSS just afte
 ## Server
 
 - Requests look up a prebuilt table of path → bytes and headers. URLs are never joined to filesystem paths, which removes path traversal as a class of bug.
-- Response bodies are precompressed at build time. The hot path allocates nothing for the body.
+- Response bodies are precompressed at build time. The hot path allocates nothing for the body. Files over 1 MB are streamed from disk.
 - HTML is revalidated by ETag. Hashed assets are cached for a year as `immutable`.
-- TCP (HTTP/1.1 and HTTP/2) and QUIC (HTTP/3) are listeners behind one internal `serve(request) -> response` function. HTTP/3 is advertised through `Alt-Svc`. If UDP is blocked, clients stay on HTTP/2.
+- TCP (HTTP/1.1 and HTTP/2) and QUIC (HTTP/3) are listeners behind one internal function from request to response. HTTP/3 is advertised through `Alt-Svc`. If UDP is blocked, clients stay on HTTP/2.
+- All sites are behind one pointer. Replacing them is a swap, and a request keeps those it started with. See [ADR 0008](docs/adr/0008-production-server.md).
 - Certificates come from ACME by default. HTTP/3 always requires TLS, so the dev server uses plain HTTP/1.1.
 
 ## Deploy protocol
@@ -104,6 +105,6 @@ These are targets, not measurements. The first two rows have benchmarks: see [`b
 ## Security rules
 
 - The dev server binds to `127.0.0.1` and rejects unexpected `Host` headers, which blocks DNS rebinding. Static files come from an allowlist made by walking `public/`; symlinks that lead out of it are left out.
-- All text and attribute output is escaped. There is no raw HTML in Phase 1.
+- All text and attribute output is escaped. There is no raw HTML, neither in `.foil` nor in Markdown.
 - `unsafe` is denied across the workspace. Lifting that needs an ADR and a benchmark.
 - Parsers get fuzz targets before 1.0.

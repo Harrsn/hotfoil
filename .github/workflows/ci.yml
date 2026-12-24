@@ -62,3 +62,21 @@ jobs:
           median=$(jq '.median.point_estimate' "$file")
           echo "median: $median ns"
           jq -e '.median.point_estimate < 1000000' "$file"
+
+  # Gets a certificate from Pebble, the test server of Let's Encrypt.
+  acme:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build
+      - run: go install github.com/letsencrypt/pebble/v2/cmd/pebble@v2.10.3
+      - run: echo 127.0.0.1 site.hotfoil.test www.site.hotfoil.test | sudo tee -a /etc/hosts
+      - run: tests/acme/run.py --hotfoil target/debug/hotfoil --pebble ~/go/bin/pebble
+
+  load:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --release
+      - run: cargo install oha@1.17.0 --locked --no-default-features --features rustls
+      - run: bench/load/run.py --hotfoil target/release/hotfoil --minutes 3 --seconds-per-round 10

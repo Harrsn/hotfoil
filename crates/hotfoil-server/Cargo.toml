@@ -1,6 +1,6 @@
 [package]
 name = "hotfoil-server"
-description = "HotFoil's HTTP server: dev mode now, production later"
+description = "HotFoil's HTTP server, for development and production"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,10 +9,18 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+blake3.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+instant-acme.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
 
 [lints]
 workspace = true
