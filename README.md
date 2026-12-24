@@ -2,7 +2,7 @@
 
 Write a page in a few indented lines. Compile it to plain HTML and CSS. Serve it and deploy it from the same binary.
 
-> **Status: pre-alpha.** You can write pages in `.foil` and Markdown, share components between them, fill them from TOML files, preview them with live reload and build them to plain files with optimized images. `hotfoil serve` runs them in production, with HTTP/2 and automatic certificates. `hotfoil deploy` uploads what changed and swaps it in at once. HTTP/3 is there, but off by default for now. Follow [ROADMAP.md](ROADMAP.md).
+> **Status: pre-alpha.** You can write pages in `.foil` and Markdown, share components between them, fill them from TOML files, preview them with live reload and build them to plain files with optimized images. `hotfoil serve` runs them in production, with HTTP/2 and automatic certificates. `hotfoil deploy` uploads what changed and swaps it in at once. HTTP/3 is there, but off by default for now. Forms and WebAssembly functions are optional. Follow [ROADMAP.md](ROADMAP.md).
 
 ```foil
 @page

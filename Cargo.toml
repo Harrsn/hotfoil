@@ -14,6 +14,7 @@ authors = ["Harrison Korodi"]
 hotfoil-syntax = { path = "crates/hotfoil-syntax", version = "0.0.1" }
 hotfoil-compiler = { path = "crates/hotfoil-compiler", version = "0.0.1" }
 hotfoil-assets = { path = "crates/hotfoil-assets", version = "0.0.1" }
+hotfoil-dynamic = { path = "crates/hotfoil-dynamic", version = "0.0.1" }
 hotfoil-deploy = { path = "crates/hotfoil-deploy", version = "0.0.1" }
 hotfoil-server = { path = "crates/hotfoil-server", version = "0.0.1" }
 
@@ -38,6 +39,8 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 quinn = { version = "0.11.12", default-features = false, features = ["bloom", "runtime-tokio", "rustls-aws-lc-rs"] }
 # Without `asm`, because that needs NASM to build and saves only a third.
 ravif = { version = "0.13.0", default-features = false }
+# With its own SQLite, because the one of the system can be old or missing.
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -45,8 +48,13 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_
 toml = { version = "1.2", default-features = false, features = ["parse", "serde", "std"] }
 tokio = { version = "1.55", default-features = false, features = ["fs", "io-util", "net", "macros", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 
+# A version with long-term support: only those get security fixes for long.
+wasmtime = { version = "48.0.12", default-features = false, features = ["cranelift", "runtime", "std"] }
+wasmtime-wasi = { version = "48.0.12", default-features = false, features = ["p1"] }
+
 # Development only. Plots and parallel analysis are off to keep the build small.
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+wat = "1"
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 [workspace.lints.rust]

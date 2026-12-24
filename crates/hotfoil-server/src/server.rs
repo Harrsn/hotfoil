@@ -25,6 +25,7 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::acme::{self, Acme, CHALLENGE, Challenges};
 use crate::deploy::{self, DEPLOY, Deployable, Live, Nonces, PREVIEW, Stage};
+use crate::dynamic::{DynamicRequest, DynamicRoute};
 use crate::http3;
 use crate::idle::Idle;
 use crate::log::{Level, Line, Log};
@@ -69,6 +70,8 @@ pub struct Host {
     pub source: Source,
     /// Applied in order to addresses that do not exist.
     pub redirects: Vec<Redirect>,
+    /// Addresses that are answered by code. They win over files.
+    pub dynamic: Vec<DynamicRoute>,
     /// Headers for every response. One without a value removes a default.
     pub headers: Vec<(HeaderName, Option<HeaderValue>)>,
     /// Whether to use HTTPS.
@@ -105,6 +108,7 @@ struct Site {
     /// The main name, or `None` if any will do.
     name: Option<String>,
     source: Served,
+    dynamic: HashMap<String, DynamicRoute>,
     redirects: Vec<Redirect>,
     headers: HeaderMap,
     is_secure: bool,
@@ -416,6 +420,11 @@ impl Sites {
             let site = Arc::new(Site {
                 name: host.names.first().cloned(),
                 source,
+                dynamic: host
+                    .dynamic
+                    .into_iter()
+                    .map(|route| (route.path.clone(), route))
+                    .collect(),
                 redirects: host.redirects,
                 headers: headers(is_secure, host.headers),
                 is_secure,
@@ -739,6 +748,27 @@ where
         } else {
             plain(StatusCode::FORBIDDEN, "Deploys need HTTPS.\n")
         }
+    } else if let Some(route) = site.dynamic.get(uri.path()) {
+        let request = DynamicRequest {
+            method: request.method().clone(),
+            path: uri.path().to_owned(),
+            query: uri.query().unwrap_or_default().to_owned(),
+            headers: request.headers().clone(),
+            body: match deploy::read_limited(request.body_mut(), route.max_body).await {
+                Some(body) => body,
+                None => return plain(StatusCode::PAYLOAD_TOO_LARGE, "That is too much.\n"),
+            },
+            client,
+            origin,
+        };
+        let mut answer = (route.answer)(request).await;
+        if let Some(message) = answer.log.take() {
+            let path = &route.path;
+            shared
+                .log
+                .event(Level::Error, &format!("{main_name}{path}: {message}"));
+        }
+        answer.into_response()
     } else {
         let live = site.source.live();
         if let Some(token) = uri.path().strip_prefix(PREVIEW) {

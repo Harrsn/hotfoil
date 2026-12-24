@@ -5,6 +5,7 @@ mod catalog;
 mod config;
 mod deploy;
 mod dev;
+mod dynamic;
 mod parallel;
 mod project;
 mod serve;
@@ -81,6 +82,12 @@ enum Command {
     },
     /// Show the public key for deploying, and make one if there is none
     Key,
+    /// Print what visitors sent with forms, as JSON
+    #[cfg(feature = "forms")]
+    Submissions {
+        /// The `database` in the configuration of the server
+        database: PathBuf,
+    },
 }
 
 #[derive(clap::Args)]
@@ -114,6 +121,8 @@ fn main() -> ExitCode {
         Command::Rollback { target, release } => deploy::roll_back(&target.into(), release),
         Command::Releases { target } => deploy::releases(&target.into()),
         Command::Key => deploy::key(),
+        #[cfg(feature = "forms")]
+        Command::Submissions { database } => dynamic::submissions(&database),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

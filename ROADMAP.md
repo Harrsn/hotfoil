@@ -42,7 +42,7 @@ QUIC listener, `Alt-Svc`, interop tests. This comes late on purpose: see [ADR 00
 
 **Exit:** current Chrome, Firefox and Safari use HTTP/3; blocking UDP falls back to HTTP/2 cleanly.
 
-## Phase 7: Dynamic features
+## Phase 7: Dynamic features (done)
 
 SQLite-backed form handling, then WebAssembly functions. Both optional.
 

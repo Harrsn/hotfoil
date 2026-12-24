@@ -119,6 +119,66 @@ done
 
 If the build has an error, `git push` shows it and the site stays as it was.
 
+## Forms
+
+The usual build has no forms and no functions. To add them:
+
+```sh
+cargo install --path crates/hotfoil --features forms,functions
+```
+
+```toml
+[[site.forms]]
+path = "/contact"                 # the `action` of the form
+then = "/thanks"                  # where visitors go after that
+database = "/var/lib/hotfoil/forms.db"
+required = ["email"]              # fields that cannot be empty
+trap = "website"                  # a field that only bots fill in
+```
+
+```foil
+form action=/contact method=post
+  label "Email"
+    input name=email type=email required
+  label "Message"
+    textarea name=message
+  input.trap name=website tabindex=-1 autocomplete=off
+  button "Send"
+```
+
+Hide the trap with CSS. `hotfoil submissions /var/lib/hotfoil/forms.db` prints what came in, as one JSON object on each line. Forms cannot have files. Submissions are personal data, so delete them when they have served their purpose.
+
+## Functions
+
+```toml
+[[site.functions]]
+path = "/api/hello"
+module = "hello.wasm"
+timeout_ms = 1000                 # the default
+memory_mb = 64                    # the default
+max_body_kb = 1024                # the default
+env = { GREETING = "Hello" }
+```
+
+A function is a program for `wasm32-wasip1` that speaks CGI. In Rust:
+
+```rust
+use std::env::var;
+
+fn main() {
+    let greeting = var("GREETING").unwrap_or_default();
+    println!("Content-Type: text/plain\n");
+    println!("{greeting}! You asked for {}.", var("QUERY_STRING").unwrap_or_default());
+}
+```
+
+```sh
+rustup target add wasm32-wasip1
+rustc --target wasm32-wasip1 -O hello.rs
+```
+
+The request is in the variables of CGI (`REQUEST_METHOD`, `QUERY_STRING`, `HTTP_COOKIE` and so on), and its body is standard input. A `Status: 404` line sets the status. Standard error goes to the log. A function has no files and no network, and starts anew for each request.
+
 ## With systemd
 
 ```ini

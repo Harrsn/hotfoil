@@ -24,9 +24,10 @@ flowchart LR
 | `hotfoil-server` | Route tables, HTTP, TLS and certificates, dev reload, logs, metrics | Parse `.foil` | 1 |
 | `hotfoil` | CLI, file watching, wiring | Hold logic worth testing alone | 1 |
 | `hotfoil-assets` | Image sizes and encoding, compression, cache | Run on the hot rebuild path | 3 |
+| `hotfoil-dynamic` | Forms in SQLite, WebAssembly functions | Be in the default binary | 7 |
 | `hotfoil-deploy` | Store, manifests, signing | Speak HTTP | 5 |
 
-Later crates are created when their phase starts. Dependencies point one way: `hotfoil` → `compiler` → `syntax`, and `hotfoil` → `server` → `deploy`. The server never depends on the compiler, so a serving-only build stays possible.
+Later crates are created when their phase starts. Dependencies point one way: `hotfoil` → `compiler` → `syntax`, and `hotfoil` → `dynamic` → `server` → `deploy`. The server never depends on the compiler, so a serving-only build stays possible.
 
 ## Compiler
 
@@ -83,7 +84,7 @@ Each step can be repeated safely, and nothing is visible before step 4. Requests
 
 ## Dynamic features
 
-SQLite and WebAssembly functions are optional Cargo features and are off in the default binary. Static routes never pass through them. A function has a memory limit, a time limit and no ambient access to files or network.
+SQLite and WebAssembly functions are optional Cargo features and are off in the default binary. Static routes never pass through them. A function has a memory limit, a time limit and no ambient access to files or network. See [ADR 0011](docs/adr/0011-dynamic.md).
 
 ## Where speed does and does not come from
 

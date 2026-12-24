@@ -39,6 +39,7 @@ fn host(names: &[&str], root: &Path) -> Host {
         names: names.iter().map(|name| (*name).to_owned()).collect(),
         source: Source::Release(Arc::new(Release::load(root).unwrap())),
         redirects: Vec::new(),
+        dynamic: Vec::new(),
         headers: Vec::new(),
         tls: Tls::Off,
     }
