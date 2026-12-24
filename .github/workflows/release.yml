@@ -1,0 +1,66 @@
+name: Release
+
+# A tag such as v0.1.0 makes a draft release with a binary for each system.
+# Someone has to publish it by hand.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Pack
+        shell: bash
+        run: |
+          name=hotfoil-${{ matrix.target }}
+          mkdir "$name"
+          cp target/${{ matrix.target }}/release/hotfoil* "$name/" 2>/dev/null || true
+          rm -f "$name"/*.d "$name"/*.pdb
+          cp README.md LICENSE* "$name/"
+          "$name/hotfoil" --version
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a "$name.zip" "$name"
+          else
+            tar czf "$name.tar.gz" "$name"
+          fi
+      - uses: actions/upload-artifact@v6
+        with:
+          name: hotfoil-${{ matrix.target }}
+          path: hotfoil-*.*
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          path: files
+          merge-multiple: true
+      - run: |
+          cd files && sha256sum hotfoil-* > SHA256SUMS && cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --draft --generate-notes ./*
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
