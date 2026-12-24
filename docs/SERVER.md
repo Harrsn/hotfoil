@@ -125,7 +125,7 @@ If the build has an error, `git push` shows it and the site stays as it was.
 The usual build has no forms and no functions. To add them:
 
 ```sh
-cargo install --path crates/hotfoil --features forms,functions
+cargo install --path crates/hotfoil --locked --features forms,functions
 ```
 
 ```toml
