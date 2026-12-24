@@ -12,7 +12,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{directory, page};
 
@@ -261,13 +261,19 @@ fn deploying_and_rolling_back_under_load_drops_nothing() {
             if n % 3 == 0 {
                 setup.run(&["rollback"]);
             }
+            // However slow the machine, visitors come between two deploys.
+            let before = answered.load(Ordering::Relaxed);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while answered.load(Ordering::Relaxed) < before + 8 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
         stop.store(true, Ordering::Relaxed);
         for visitor in visitors {
             visitor.join().unwrap();
         }
     });
-    assert!(answered.load(Ordering::Relaxed) > 100);
+    assert!(answered.load(Ordering::Relaxed) >= 12 * 8);
 }
 
 #[test]
