@@ -1,0 +1,163 @@
+{
+  "name": "HotFoil",
+  "scopeName": "source.foil",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#style" },
+    { "include": "#entries" },
+    { "include": "#directive" },
+    { "include": "#text-line" },
+    { "include": "#call" },
+    { "include": "#element" }
+  ],
+  "repository": {
+    "comment": { "match": "^\\s*//.*$", "name": "comment.line.double-slash.foil" },
+    "style": {
+      "comment": "Everything that is indented further than the directive.",
+      "begin": "^(@style)\\b(?:\\s+(global))?",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.directive.foil" },
+        "2": { "name": "storage.modifier.foil" }
+      },
+      "end": "^(?=\\S)",
+      "patterns": [
+        { "include": "#comment" },
+        {
+          "match": "^\\s+(-?-?[a-zA-Z][\\w-]*)(:)\\s+(.*)$",
+          "captures": {
+            "1": { "name": "support.type.property-name.css" },
+            "2": { "name": "punctuation.separator.key-value.css" },
+            "3": { "patterns": [{ "include": "#css-value" }] }
+          }
+        },
+        {
+          "match": "^\\s+(.+)$",
+          "captures": { "1": { "patterns": [{ "include": "#selector" }] } }
+        }
+      ]
+    },
+    "css-value": {
+      "patterns": [
+        { "include": "#token" },
+        { "match": "\"[^\"]*\"|'[^']*'", "name": "string.quoted.css" },
+        { "match": "#[0-9a-fA-F]{3,8}\\b", "name": "constant.other.color.rgb-value.css" },
+        { "match": "-?\\b\\d*\\.?\\d+(%|[a-z]+)?", "name": "constant.numeric.css" },
+        { "match": "\\b[a-z-]+(?=\\()", "name": "support.function.css" },
+        { "match": "\\b[a-z][a-z-]*\\b", "name": "support.constant.property-value.css" }
+      ]
+    },
+    "selector": {
+      "patterns": [
+        { "include": "#token" },
+        { "match": "@[a-z-]+", "name": "keyword.control.at-rule.css" },
+        { "match": "\\.[\\w-]+", "name": "entity.other.attribute-name.class.css" },
+        { "match": "#[\\w-]+", "name": "entity.other.attribute-name.id.css" },
+        { "match": "::?[a-z-]+", "name": "entity.other.attribute-name.pseudo-class.css" },
+        { "match": "\\b[a-z][a-z0-9-]*\\b", "name": "entity.name.tag.css" }
+      ]
+    },
+    "token": { "match": "\\$[\\w-]+", "name": "variable.other.token.foil" },
+    "entries": {
+      "comment": "Blocks of `name: value`.",
+      "begin": "^(@(?:page|theme|props))\\b",
+      "beginCaptures": { "1": { "name": "keyword.control.directive.foil" } },
+      "end": "^(?=\\S)",
+      "patterns": [
+        { "include": "#comment" },
+        {
+          "match": "^\\s+([\\w-]+)(:)\\s*(string|url|number|bool)\\b(?:\\s*(=)\\s*(.*))?$",
+          "captures": {
+            "1": { "name": "variable.parameter.foil" },
+            "2": { "name": "punctuation.separator.key-value.foil" },
+            "3": { "name": "storage.type.foil" },
+            "4": { "name": "keyword.operator.assignment.foil" },
+            "5": { "patterns": [{ "include": "#value" }] }
+          }
+        },
+        {
+          "match": "^\\s+([\\w-]+)(:)\\s*(.*)$",
+          "captures": {
+            "1": { "name": "variable.other.property.foil" },
+            "2": { "name": "punctuation.separator.key-value.foil" },
+            "3": { "name": "string.unquoted.foil" }
+          }
+        }
+      ]
+    },
+    "directive": {
+      "begin": "^\\s*(@[a-z]+)\\b",
+      "beginCaptures": { "1": { "name": "keyword.control.directive.foil" } },
+      "end": "$",
+      "patterns": [
+        { "match": "\"[^\"]*\"", "name": "string.quoted.double.foil" },
+        { "match": "\\b(as|from|in|italic)\\b", "name": "keyword.operator.word.foil" },
+        { "match": "\\b\\d+(-\\d+)?\\b", "name": "constant.numeric.foil" },
+        { "match": "\\b[A-Z][A-Za-z0-9]*\\b", "name": "entity.name.type.component.foil" },
+        { "match": "\\b[a-z][\\w.]*\\b", "name": "variable.other.foil" }
+      ]
+    },
+    "text-line": { "begin": "^\\s*(?=\")", "end": "$", "patterns": [{ "include": "#string" }] },
+    "call": {
+      "begin": "^\\s*([A-Z][A-Za-z0-9]*)",
+      "beginCaptures": { "1": { "name": "entity.name.type.component.foil" } },
+      "end": "$",
+      "patterns": [{ "include": "#attributes" }]
+    },
+    "element": {
+      "begin": "^\\s*([a-z][a-z0-9-]*)?((?:[.#][\\w-]+)*)(?=\\s|$)",
+      "beginCaptures": {
+        "1": { "name": "entity.name.tag.foil" },
+        "2": {
+          "patterns": [
+            { "match": "\\.[\\w-]+", "name": "entity.other.attribute-name.class.foil" },
+            { "match": "#[\\w-]+", "name": "entity.other.attribute-name.id.foil" }
+          ]
+        }
+      },
+      "end": "$",
+      "patterns": [{ "include": "#attributes" }]
+    },
+    "attributes": {
+      "patterns": [
+        {
+          "match": "([\\w:@-]+)(=)(?!\")([^\\s\"]+)",
+          "captures": {
+            "1": { "name": "entity.other.attribute-name.foil" },
+            "2": { "name": "keyword.operator.assignment.foil" },
+            "3": { "patterns": [{ "include": "#value" }] }
+          }
+        },
+        {
+          "match": "([\\w:@-]+)(=)(?=\")",
+          "captures": {
+            "1": { "name": "entity.other.attribute-name.foil" },
+            "2": { "name": "keyword.operator.assignment.foil" }
+          }
+        },
+        { "include": "#string" },
+        { "match": "[\\w:@-]+", "name": "entity.other.attribute-name.foil" }
+      ]
+    },
+    "value": {
+      "patterns": [
+        { "include": "#string" },
+        { "include": "#interpolation" },
+        { "match": "[^\\s{}\"]+", "name": "string.unquoted.foil" }
+      ]
+    },
+    "string": {
+      "begin": "\"",
+      "end": "\"|$",
+      "name": "string.quoted.double.foil",
+      "patterns": [
+        { "match": "\\\\.", "name": "constant.character.escape.foil" },
+        { "match": "`[^`]*`", "name": "markup.inline.raw.foil" },
+        { "match": "\\*\\*(?=\\S).+?\\*\\*", "name": "markup.bold.foil" },
+        { "match": "\\*(?=\\S).+?\\*", "name": "markup.italic.foil" },
+        { "match": "\\[[^\\]]*\\]\\([^)]*\\)", "name": "markup.underline.link.foil" },
+        { "include": "#interpolation" }
+      ]
+    },
+    "interpolation": { "match": "\\{[a-z][\\w.]*\\}", "name": "variable.other.interpolation.foil" }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "grammars": [
+    {
+      "name": "foil",
+      "camelcase": "Foil",
+      "scope": "source.foil",
+      "path": ".",
+      "file-types": ["foil"],
+      "highlights": "queries/highlights.scm"
+    }
+  ],
+  "metadata": {
+    "version": "0.0.1",
+    "license": "MIT OR Apache-2.0",
+    "description": "HotFoil's .foil files",
+    "authors": [{ "name": "Harrison Korodi" }],
+    "links": { "repository": "https://github.com/Harrsn/hotfoil" }
+  },
+  "bindings": { "c": false, "go": false, "node": false, "python": false, "rust": false, "swift": false }
+}

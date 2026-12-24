@@ -50,7 +50,12 @@ SQLite-backed form handling, then WebAssembly functions. Both optional.
 
 ## 1.0
 
-Frozen language with a compatibility promise, fuzzed parsers, external security review, editor support (tree-sitter grammar and language server).
+- [x] Fuzzed parsers
+- [x] Editor support: a language server, a tree-sitter grammar and an extension for VS Code
+- [ ] The 24-hour load test of Phase 4, and a check of HTTP/3 in browsers on a public domain
+- [ ] Some real sites built with it, since the language can only be frozen after that
+- [ ] Frozen language with a compatibility promise
+- [ ] External security review
 
 ## Not planned
 

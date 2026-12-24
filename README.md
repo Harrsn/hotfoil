@@ -51,6 +51,7 @@ hotfoil build examples/hello    # writes dist/
 - `index.foil` becomes `/` and `about.foil` becomes `/about`, written as `about/index.html`. More pages go in `pages/`, at any depth, in `.foil` or Markdown.
 - Keep components in any other directory and include them with `@use`. Lists and other data go in `.toml` files, read with `@data`.
 - Images and other files go in `public/`. `build` makes smaller versions of the images and keeps them in `.hotfoil/`.
+- [`editors/`](editors) has support for VS Code and others.
 - [`docs/LANGUAGE.md`](docs/LANGUAGE.md) describes the language, and [`docs/SERVER.md`](docs/SERVER.md) how to run a public server.
 - Files in `public/` are copied as they are, so `public/logo.svg` is `/logo.svg`. Symlinks that lead out of `public/` are skipped, and so are symlinks to directories.
 - `dev` listens on `127.0.0.1` only. Use `--port` to change the port. If a page has an error, the browser shows it until the next good save.

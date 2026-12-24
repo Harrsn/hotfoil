@@ -22,7 +22,7 @@ flowchart LR
 | `hotfoil-syntax` | Lexer, parser, AST, spans, diagnostics | Do I/O, or know more of HTML than its element names | 1 |
 | `hotfoil-compiler` | Resolution, lowering, optimization, HTML and CSS output | Do I/O | 1 |
 | `hotfoil-server` | Route tables, HTTP, TLS and certificates, dev reload, logs, metrics | Parse `.foil` | 1 |
-| `hotfoil` | CLI, file watching, wiring | Hold logic worth testing alone | 1 |
+| `hotfoil` | CLI, file watching, language server, wiring | Hold logic worth testing alone | 1 |
 | `hotfoil-assets` | Image sizes and encoding, compression, cache | Run on the hot rebuild path | 3 |
 | `hotfoil-dynamic` | Forms in SQLite, WebAssembly functions | Be in the default binary | 7 |
 | `hotfoil-deploy` | Store, manifests, signing | Speak HTTP | 5 |

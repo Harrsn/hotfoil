@@ -105,3 +105,21 @@ jobs:
             echo "the default build contains an optional feature" >&2
             exit 1
           fi
+
+  editors:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm ci && npm test && npx vsce package
+        working-directory: editors/vscode
+      - run: npm install --global tree-sitter-cli@0.27.3
+      - name: Check the grammar
+        working-directory: editors/tree-sitter-foil
+        run: |
+          tree-sitter generate
+          git diff --exit-code .
+          tree-sitter test
+          git ls-files '../../*.foil' | xargs tree-sitter parse --quiet

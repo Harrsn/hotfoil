@@ -1,0 +1,104 @@
+====================
+Everything at once
+====================
+
+// A comment
+@use "c/card.foil" as Card
+
+@page
+  title: The "title"
+
+@style global
+  a:hover .b
+    color: $ink
+  // in between
+  .c
+    margin: 0 $gap 1px
+
+main.wide#top hidden href=/x title="A {b.c}"
+  "Some *text* and `code` [a](/b)"
+  .box
+    Card n={x} big
+      p "x"
+
+  @for post in posts
+    i "{post.title}"
+b "last"
+
+---
+
+(source_file
+  (comment)
+  (directive
+    name: (keyword)
+    (quoted)
+    (word)
+    (component))
+  (entries
+    name: (keyword)
+    (entry
+      name: (key)
+      value: (value)))
+  (style
+    (keyword)
+    (word)
+    (rule
+      (selector)
+      (declaration
+        property: (property)
+        value: (css_value
+          (token))))
+    (comment)
+    (rule
+      (selector)
+      (declaration
+        property: (property)
+        value: (css_value
+          (token)))))
+  (element
+    tag: (tag)
+    (class)
+    (id)
+    (attribute
+      name: (attribute_name))
+    (attribute
+      name: (attribute_name)
+      value: (bare))
+    (attribute
+      name: (attribute_name)
+      value: (string
+        (interpolation
+          (path))))
+    (text
+      (string
+        (markup)
+        (markup)
+        (code)
+        (markup)
+        (markup)))
+    (element
+      (class)
+      (call
+        name: (component)
+        (attribute
+          name: (attribute_name)
+          value: (interpolation
+            (path)))
+        (attribute
+          name: (attribute_name))
+        (element
+          tag: (tag)
+          (string))))
+    (directive
+      name: (keyword)
+      (path)
+      (word)
+      (path)
+      (element
+        tag: (tag)
+        (string
+          (interpolation
+            (path))))))
+  (element
+    tag: (tag)
+    (string)))

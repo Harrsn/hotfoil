@@ -67,7 +67,8 @@ fn compile(source: PathBuf) -> Result<(Project, Arc<Cache>, usize), String> {
     let cache = Arc::new(Cache::new(source.join(CACHE)));
     let build = || {
         let mut builder = Builder::new(source.clone(), Some(Arc::clone(&cache)));
-        builder.build(&[], &mut Vec::new())
+        let built = builder.build(&[], &mut Vec::new());
+        built.map_err(|problems| problems.to_string())
     };
     let mut project = build()?;
     let encoded = encode(&project.assets, &cache)?;
