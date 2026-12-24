@@ -109,4 +109,4 @@ These are targets, not measurements. The first two rows have benchmarks: see [`b
 - The dev server binds to `127.0.0.1` and rejects unexpected `Host` headers, which blocks DNS rebinding. Static files come from an allowlist made by walking `public/`; symlinks that lead out of it are left out.
 - All text and attribute output is escaped. There is no raw HTML, neither in `.foil` nor in Markdown.
 - `unsafe` is denied across the workspace. Lifting that needs an ADR and a benchmark.
-- Parsers get fuzz targets before 1.0.
+- What strangers can send is fuzzed: sources, images and deploy manifests. The targets are in `fuzz/` and run every week.
