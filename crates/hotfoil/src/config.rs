@@ -31,6 +31,7 @@ pub(crate) struct Config {
 struct Listen {
     http: SocketAddr,
     https: SocketAddr,
+    http3: bool,
     metrics: Option<SocketAddr>,
 }
 
@@ -40,6 +41,7 @@ impl Default for Listen {
         Self {
             http: SocketAddr::from(([0; 16], 80)),
             https: SocketAddr::from(([0; 16], 443)),
+            http3: false,
             metrics: None,
         }
     }
@@ -158,6 +160,7 @@ impl Config {
         ServerConfig {
             http: Some(self.listen.http),
             https: Some(self.listen.https),
+            http3: self.listen.http3,
             metrics: self.listen.metrics,
             acme: self.acme.as_ref().map(|acme| Acme {
                 directory: acme.directory.as_deref().unwrap_or(LETS_ENCRYPT).to_owned(),

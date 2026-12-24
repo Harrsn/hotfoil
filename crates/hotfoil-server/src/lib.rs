@@ -8,6 +8,7 @@ mod acme;
 mod clock;
 mod deploy;
 mod dev;
+mod http3;
 mod idle;
 mod log;
 mod metrics;

@@ -89,6 +89,7 @@ fn start(hosts: Vec<Host>) -> Running {
     let config = ServerConfig {
         http: any,
         https: any,
+        http3: true,
         metrics: any,
         acme: None,
     };
@@ -108,7 +109,7 @@ fn start(hosts: Vec<Host>) -> Running {
             let stopped = async {
                 let _ = stopped.await;
             };
-            server.run(stopped, Duration::from_secs(5)).await.unwrap();
+            server.run(stopped, Duration::from_secs(5)).await;
         });
     });
     let ([http, https, metrics], handle) = receiver.recv().unwrap();
@@ -423,22 +424,26 @@ fn certificate(names: &[&str]) -> (String, String) {
     (made.cert.pem(), made.signing_key.serialize_pem())
 }
 
+fn client_config(trusted: &str) -> ClientConfig {
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(CertificateDer::from_pem_slice(trusted.as_bytes()).unwrap())
+        .unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth()
+}
+
 fn tls_client(
     address: SocketAddr,
     name: &str,
     trusted: &str,
     protocol: &[u8],
 ) -> StreamOwned<ClientConnection, TcpStream> {
-    let mut roots = RootCertStore::empty();
-    roots
-        .add(CertificateDer::from_pem_slice(trusted.as_bytes()).unwrap())
-        .unwrap();
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let mut config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let mut config = client_config(trusted);
     config.alpn_protocols = vec![protocol.to_vec()];
     let name = ServerName::try_from(name.to_owned()).unwrap();
     let connection = ClientConnection::new(Arc::new(config), name).unwrap();
@@ -499,6 +504,116 @@ fn https() {
 
     let (_, metrics) = get(server.metrics, "x", "/metrics", "");
     assert!(metrics.contains("hotfoil_certificate_expiry_timestamp_seconds{host=\"a.example\"} "));
+}
+
+/// Fetches paths one after the other over one HTTP/3 connection. Returns the
+/// status, the headers and the body of each.
+fn http3(
+    address: SocketAddr,
+    name: &str,
+    trusted: &str,
+    requests: &[(&str, &str)],
+) -> Vec<(u16, hyper::HeaderMap, Vec<u8>)> {
+    use hyper::body::Buf;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut tls = client_config(trusted);
+        tls.alpn_protocols = vec![b"h3".to_vec()];
+        let tls = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+        let config = quinn::ClientConfig::new(Arc::new(tls));
+        let mut endpoint = quinn::Endpoint::client((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        endpoint.set_default_client_config(config);
+        let connection = endpoint.connect(address, name).unwrap().await.unwrap();
+        let connection = h3_quinn::Connection::new(connection);
+        let (mut driver, mut sender) = h3::client::new(connection).await.unwrap();
+        let driver = tokio::spawn(async move {
+            std::future::poll_fn(|context| driver.poll_close(context)).await
+        });
+        let mut responses = Vec::new();
+        for (method, path) in requests {
+            let request = hyper::Request::builder()
+                .method(*method)
+                .uri(format!("https://{name}:{}{path}", address.port()))
+                .body(())
+                .unwrap();
+            let mut stream = sender.send_request(request).await.unwrap();
+            stream.finish().await.unwrap();
+            let response = stream.recv_response().await.unwrap();
+            let mut body = Vec::new();
+            while let Some(mut part) = stream.recv_data().await.unwrap() {
+                body.extend(part.copy_to_bytes(part.remaining()));
+            }
+            let status = response.status().as_u16();
+            responses.push((status, response.headers().clone(), body));
+        }
+        drop(sender);
+        driver.await.unwrap();
+        endpoint.close(0_u32.into(), b"");
+        endpoint.wait_idle().await;
+        responses
+    })
+}
+
+#[test]
+fn http3_serves_the_same() {
+    let root = directory("http3");
+    let large: Vec<u8> = (0..3_000_000_u32).map(|n| (n % 251) as u8).collect();
+    put(&root, "index.html", "safe");
+    put(&root, "large.bin", &large);
+    let (cert, key) = certificate(&["a.example", "www.a.example"]);
+    put(&root, "../http3.pem", &cert);
+    put(&root, "../http3.key", &key);
+    let mut site = host(&["a.example", "www.a.example"], &root);
+    site.tls = Tls::Files {
+        certificate: root.join("../http3.pem"),
+        key: root.join("../http3.key"),
+    };
+    let mut server = start(vec![site]);
+    let https = server.https.unwrap();
+
+    let stream = tls_client(https, "a.example", &cert, b"http/1.1");
+    let (head, _) = exchange(stream, &request("a.example", "/", ""));
+    let expected = format!("h3=\":{}\"; ma=86400", https.port());
+    assert_eq!(header(&head, "alt-svc"), Some(expected.as_str()));
+    let (head, _) = get(server.http, "a.example", "/", "");
+    assert_eq!(header(&head, "alt-svc"), None);
+
+    let requests = [
+        ("GET", "/"),
+        ("HEAD", "/"),
+        ("GET", "/large.bin"),
+        ("GET", "/none"),
+        ("POST", "/"),
+    ];
+    let responses = http3(https, "a.example", &cert, &requests);
+    let statuses: Vec<_> = responses.iter().map(|response| response.0).collect();
+    assert_eq!(statuses, [200, 200, 200, 404, 405]);
+    assert_eq!(responses[0].2, b"safe");
+    assert_eq!(responses[0].1["x-content-type-options"], "nosniff");
+    assert!(responses[0].1.contains_key("strict-transport-security"));
+    assert!(!responses[0].1.contains_key("alt-svc"));
+    assert_eq!(responses[1].1["content-length"], "4");
+    assert!(responses[1].2.is_empty());
+    assert!(responses[2].2 == large);
+    server.log.wait_for("\"http\":\"3\"");
+
+    let responses = http3(https, "www.a.example", &cert, &[("GET", "/x")]);
+    let expected = format!("https://a.example:{}/x", https.port());
+    assert_eq!(responses[0].1["location"], expected.as_str());
+
+    // Nonsense over UDP.
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    for bytes in [&b""[..], b"x", &[0xff; 1200], &[0xc0; 1500]] {
+        socket.send_to(bytes, https).unwrap();
+    }
+    assert_eq!(http3(https, "a.example", &cert, &[("GET", "/")])[0].0, 200);
+
+    drop(server.stop.take());
+    server.log.wait_for("\"message\":\"stopped\"");
 }
 
 #[test]

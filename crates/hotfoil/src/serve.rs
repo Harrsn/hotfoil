@@ -94,7 +94,8 @@ fn run(
             // Before saying that it is ready, so that no signal is missed.
             let signals = Signals::new()?;
             let reload = started(server.addresses());
-            server.run(signals.stop(handle, reload), GRACE).await
+            server.run(signals.stop(handle, reload), GRACE).await;
+            Ok::<_, io::Error>(())
         })
         .map_err(|error| format!("error: {error}"))
 }
