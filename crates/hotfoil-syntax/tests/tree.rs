@@ -48,6 +48,7 @@ fn write_node(ast: &Ast<'_>, node: &Node<'_>, depth: usize, out: &mut String) {
         NodeKind::For { item, list } => format!("for <{item}> <{list}>"),
         NodeKind::If { condition } => format!("if <{condition}>"),
         NodeKind::Else => "else".into(),
+        NodeKind::Markdown { path } => format!("markdown <{path}>"),
         NodeKind::Rule { prelude } => format!("rule <{prelude}>"),
         NodeKind::Declaration { property, value } => format!("decl <{property}> <{value}>"),
     };
@@ -346,6 +347,39 @@ rule <.b[href$=\".pdf\"]>
 "
     );
     assert_eq!(body(source), "p\n");
+}
+
+#[test]
+fn global_styles_listings_and_markdown() {
+    let source = "\
+@pages posts from \"pages/blog\"
+@style  global
+  body
+    margin: 0
+@style
+  .a
+    b: c
+@style global
+  a
+    d: e
+main
+  @markdown \"text/x.md\"
+  p
+";
+    let ast = valid(source);
+    assert_eq!(
+        outline(&ast, ast.global_style()),
+        "rule <body>\n  decl <margin> <0>\nrule <a>\n  decl <d> <e>\n"
+    );
+    assert_eq!(outline(&ast, ast.style()), "rule <.a>\n  decl <b> <c>\n");
+    assert_eq!(
+        outline(&ast, ast.body()),
+        "main\n  markdown <text/x.md>\n  p\n"
+    );
+    assert_eq!(
+        (ast.listings[0].name, ast.listings[0].directory),
+        ("posts", "pages/blog")
+    );
 }
 
 #[test]

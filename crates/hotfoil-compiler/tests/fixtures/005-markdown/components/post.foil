@@ -1,0 +1,21 @@
+@props
+  title: string
+  date: string
+  wide: bool = false
+
+@theme
+  ink: #111
+
+@style global
+  body
+    color: $ink
+
+@style
+  .post
+    margin: 0
+
+article.post data-wide={wide}
+  time datetime={date} "{date}"
+  @slot
+footer
+  @markdown "text/note.md"

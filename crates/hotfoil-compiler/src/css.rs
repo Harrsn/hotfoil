@@ -13,8 +13,10 @@ use crate::report::Reporter;
 /// The CSS of one file.
 #[derive(Default)]
 pub(crate) struct Sheet<'s> {
-    /// The `:root` rule from `@theme`, if there is one.
-    pub(crate) theme: String,
+    /// The entries of `@theme`: names and compiled values.
+    pub(crate) theme: Vec<(&'s str, String)>,
+    /// The rules of `@style global`, which are not scoped.
+    pub(crate) globals: String,
     pub(crate) rules: String,
     /// Every `$name`, to be checked against the page's `@theme`.
     pub(crate) tokens: Vec<(&'s str, Span)>,
@@ -27,9 +29,7 @@ pub(crate) struct Sheet<'s> {
 pub(crate) struct Suffix(String);
 
 impl Suffix {
-    pub(crate) const fn none() -> Self {
-        Self(String::new())
-    }
+    pub(crate) const NONE: Self = Self(String::new());
 
     /// Hashes the path rather than the contents, so that editing a component
     /// does not rename its classes in the browser's developer tools.
@@ -96,8 +96,16 @@ impl<'s> Sheet<'s> {
             sheet: Self::default(),
             out: String::new(),
         };
-        writer.theme();
-        writer.sheet.theme = std::mem::take(&mut writer.out);
+        for token in &ast.theme {
+            writer.text(token.value, token.span, Place::Theme);
+            let value = std::mem::take(&mut writer.out);
+            writer.sheet.theme.push((token.name, value));
+        }
+        let unscoped = Suffix::NONE;
+        writer.suffix = &unscoped;
+        writer.rules(ast.global_style(), Inside::Nothing);
+        writer.sheet.globals = std::mem::take(&mut writer.out);
+        writer.suffix = suffix;
         writer.rules(ast.style(), Inside::Nothing);
         writer.sheet.rules = writer.out;
         writer.sheet
@@ -105,20 +113,6 @@ impl<'s> Sheet<'s> {
 }
 
 impl<'a, 's> Writer<'a, 's> {
-    fn theme(&mut self) {
-        let mut open = ":root{--";
-        for token in &self.ast.theme {
-            self.out.push_str(open);
-            self.out.push_str(token.name);
-            self.out.push(':');
-            self.text(token.value, token.span, Place::Theme);
-            open = ";--";
-        }
-        if !self.ast.theme.is_empty() {
-            self.out.push('}');
-        }
-    }
-
     /// Recursion is bounded: the parser limits how deep rules nest.
     fn rules(&mut self, nodes: Children<'a, 's>, inside: Inside) {
         let mut after_declaration = false;

@@ -32,7 +32,7 @@ fn start(site: Site) -> (SocketAddr, Publisher) {
 
 fn home(html: &str) -> Site {
     let mut site = Site::default();
-    site.add_page("/".into(), html.into());
+    site.add_page("/".into(), html);
     site
 }
 

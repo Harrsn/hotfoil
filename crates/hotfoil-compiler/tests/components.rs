@@ -387,7 +387,6 @@ fn directives_belong_to_one_kind_of_file() {
             format!("page.foil:1:1: a page cannot have `@props` | {component}"),
             format!("page.foil:3:1: a page cannot have `@slot` | {component}"),
             format!("c.foil:1:1: a component cannot have `@page` | {page}"),
-            format!("c.foil:3:1: a component cannot have `@theme` | {page}"),
         ]
     );
 }
@@ -464,7 +463,7 @@ fn problems_with_component_styles() {
     assert_eq!(
         problems("@theme\n  a: b\nC", "@style\n  .a\n    b: $x\np"),
         [
-            "c.foil:3:8: `@theme` in `page.foil` does not define `x` | add `x: …` to every page that uses this component"
+            "c.foil:3:8: `page.foil` has no `@theme` that defines `x` | add `x: …` to the page or to one component that it uses"
         ]
     );
 }
@@ -558,4 +557,42 @@ fn expansion_is_bounded() {
     let sources = chain(20_000, &|_| "N".into(), "p");
     assert!(run("N", &sources).is_err());
     assert!(run("N", &chain(100, &|_| "b\n  N".into(), "p")).is_ok());
+}
+
+#[test]
+fn a_component_can_bring_the_theme() {
+    let run = |page: &str, c: &str, d: &str| {
+        let page = format!("{HEAD}{page}C");
+        list(&[("page.foil", &page), ("c.foil", c), ("d.foil", d)], 3)
+    };
+    let theme = "@use \"d.foil\" as D\n@theme\n  ink: red\n  gap: 1px\nD";
+    let uses = "@style\n  .a\n    color: $ink\np.a";
+    assert_eq!(run("", theme, uses), [""; 0]);
+    assert_eq!(
+        run("", theme, &format!("@theme\n  a: b\n{uses}")),
+        [
+            "c.foil:2:1: `page.foil` uses `d.foil` as well, which has a `@theme` too | keep the theme in one component, such as the layout"
+        ]
+    );
+    // The page's own values win, and each name is written once.
+    let html = html(
+        "@theme\n  ink: blue\n  own: 1\nC",
+        "@theme\n  ink: red\n  gap: 1px\np",
+    );
+    assert!(
+        html.contains("<style>:root{--gap:1px;--ink:blue;--own:1}</style>"),
+        "{html}"
+    );
+}
+
+#[test]
+fn global_styles_are_not_scoped_and_come_first() {
+    let html = html(
+        "@style\n  p\n    a: b\n@style global\n  i\n    c: d\nC",
+        "@style\n  .x\n    e: f\n@style global\n  body, .y\n    g: h\np.x.y",
+    );
+    let style = html.split("<style>").nth(1).unwrap();
+    assert!(style.starts_with("body, .y{g:h}i{c:d}.x-"), "{style}");
+    assert!(style.contains("{e:f}p{a:b}</style>"));
+    assert!(html.contains(" y\"></p>"));
 }

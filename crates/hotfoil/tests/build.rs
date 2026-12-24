@@ -109,7 +109,7 @@ fn oversized_and_empty_sites() {
     assert_eq!(
         message.trim_end(),
         format!(
-            "error: no .foil files in {}",
+            "error: no pages in {}",
             dir.canonicalize().unwrap().display()
         )
     );
@@ -195,6 +195,74 @@ fn components_are_read_from_subdirectories() {
     let message = fails(&build(&dir, &[]));
     let line = "components/card.foil:1:1: error: cannot read `components/ui/box.foil`: ";
     assert!(message.contains(line), "{message}");
+}
+
+#[test]
+fn pages_in_subdirectories() {
+    let dir = directory("pages_in_subdirectories");
+    fs::create_dir_all(dir.join("pages/blog/2026")).unwrap();
+    fs::create_dir_all(dir.join("components")).unwrap();
+    fs::write(dir.join("index.foil"), page("home")).unwrap();
+    let list = "@pages posts from \"pages/blog\"\n@page\n  title: Blog\n@for post in posts\n  a href={post.url} \"{post.title}\"\n";
+    fs::write(dir.join("pages/blog/index.foil"), list).unwrap();
+    let post = |title: &str, date: &str| {
+        format!(
+            "+++\ntitle = \"{title}\"\ndate = {date}\nlayout = \"components/post.foil\"\n+++\nHello *there*.\n"
+        )
+    };
+    fs::write(dir.join("pages/blog/old.md"), post("Old", "2025-01-02")).unwrap();
+    fs::write(dir.join("pages/blog/new.md"), post("New", "2026-01-02")).unwrap();
+    fs::write(
+        dir.join("pages/blog/2026/deep.md"),
+        post("Deep", "2026-01-03"),
+    )
+    .unwrap();
+    fs::write(dir.join("pages/.draft.md"), "not a page").unwrap();
+    fs::write(
+        dir.join("components/post.foil"),
+        "@props\n  title: string\nh1 \"{title}\"\n@slot\n",
+    )
+    .unwrap();
+    succeeds(&build(&dir, &[]));
+
+    let read = |path: &str| fs::read_to_string(dir.join("dist").join(path)).unwrap();
+    assert_eq!(
+        names(&dir.join("dist/blog")),
+        ["2026", "index.html", "new", "old"]
+    );
+    let expected = "<a href=\"/blog/new\">New</a><a href=\"/blog/old\">Old</a>";
+    assert!(read("blog/index.html").contains(expected));
+    let deep = read("blog/2026/deep/index.html");
+    assert!(deep.contains("<h1>Deep</h1><p>Hello <em>there</em>.</p>"));
+
+    // Two pages at one address.
+    fs::write(dir.join("blog.foil"), page("x")).unwrap();
+    let message = fails(&build(&dir, &[]));
+    let line = "error: blog.foil and pages/blog/index.foil have the same address, /blog";
+    assert!(message.contains(line), "{message}");
+}
+
+/// More pages than one thread would take, so that they are shared out.
+#[test]
+fn many_pages() {
+    let dir = directory("many_pages");
+    fs::create_dir_all(dir.join("pages")).unwrap();
+    fs::create_dir_all(dir.join("components")).unwrap();
+    fs::write(dir.join("components/c.foil"), "b \"ok\"\n").unwrap();
+    for i in 0..200 {
+        let source =
+            format!("@use \"components/c.foil\" as C\n@page\n  title: Page {i}\nC\n\"{i}\"\n");
+        fs::write(dir.join(format!("pages/p{i}.foil")), source).unwrap();
+    }
+    succeeds(&build(&dir, &[]));
+    for i in [0, 99, 199] {
+        let html = fs::read_to_string(dir.join(format!("dist/p{i}/index.html"))).unwrap();
+        assert!(html.contains(&format!("<body><b>ok</b>{i}</body>")));
+    }
+    // Every thread finds this problem, but it is one problem.
+    fs::write(dir.join("components/c.foil"), "bb \"ok\"\n").unwrap();
+    let message = fails(&build(&dir, &[]));
+    assert_eq!(message.matches("unknown tag").count(), 1, "{message}");
 }
 
 #[test]

@@ -39,10 +39,14 @@ fn golden_files() {
     assert!(failures.is_empty(), "\n{failures}");
 }
 
-/// Compiles `input.foil` with the components next to it.
+/// Compiles `input.foil` or `input.md` with the components next to it.
 fn compile_site(directory: &Path) -> Result<String, Vec<Problem>> {
     let read = |path: &str| fs::read_to_string(directory.join(path)).unwrap();
-    let mut sources = vec![("input.foil".to_owned(), read("input.foil"))];
+    let input = ["input.foil", "input.md"]
+        .into_iter()
+        .find(|name| directory.join(name).exists())
+        .unwrap();
+    let mut sources = vec![(input.to_owned(), read(input))];
     loop {
         let mut library = Library::default();
         let (page, components) = sources.split_first().unwrap();

@@ -12,7 +12,8 @@ impl<'s> Parser<'s> {
     pub(crate) fn string(&mut self) {
         let open = self.pos;
         if self.slice(open, self.end).starts_with("\"\"\"") {
-            self.phase_2(open, open + 3, "block strings arrive");
+            self.report(open, open + 3, "text cannot span lines")
+                .help("put longer text in a `.md` file and include it with `@markdown`");
             return;
         }
         self.pos += 1;

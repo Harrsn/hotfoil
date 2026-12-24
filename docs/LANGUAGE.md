@@ -62,7 +62,7 @@ A backslash escapes these characters in text: `\ " * [ ] { }` and the backtick. 
 
 ## Directives
 
-Directives appear only at the top level, in any order. `@slot`, `@for`, `@if` and `@else` are the exception: they can be anywhere among the elements.
+Directives appear only at the top level, in any order. `@slot`, `@for`, `@if`, `@else` and `@markdown` are the exception: they can be anywhere among the elements.
 
 ### `@page` (required in pages, once)
 
@@ -76,18 +76,20 @@ One `key: value` per line. The value is the rest of the line, trimmed and taken 
 
 ### `@theme` (at most once)
 
-One `name: value` per line. Each becomes a custom property on `:root`. Names match `[a-z][a-z0-9-]*`. An empty value or a repeated name is an error. Values follow the CSS text rules under `@style`.
+One `name: value` per line. Each becomes a custom property on `:root`. It can be in a page or in one component that the page uses, such as its layout. If it is in both, the page's own values win. Names match `[a-z][a-z0-9-]*`. An empty value or a repeated name is an error. Values follow the CSS text rules under `@style`.
 
 ### `@style` (any number, concatenated in order)
 
 CSS without braces or semicolons. Property names are standard CSS.
+
+`@style global` is for rules that belong to no component, such as `body`. They come before all others.
 
 - A line **with** an indented block opens a rule: a selector or an at-rule. Rules nest using native CSS nesting.
 - A line **without** one is a `property: value` declaration. Declarations belong inside a rule, so one directly under `@style` is an error.
 
 Telling the two apart by indentation is what keeps `a:hover` and `color:red` unambiguous.
 
-`$name` in a value becomes `var(--name)`. It is an error if `@theme` does not define `name`.
+`$name` in a value becomes `var(--name)`. It is an error if neither the page nor a component that it uses defines `name` in `@theme`.
 
 Browsers resolve `var()` only in values, so elsewhere `$name` is not replaced:
 
@@ -102,9 +104,53 @@ Browsers resolve `var()` only in values, so elsewhere `$name` is not replaced:
 - an unclosed CSS string, comment or bracket, or a closing bracket with no opening one
 - a backslash at the end of the line
 
+## Pages
+
+| File | Address |
+|---|---|
+| `index.foil` | `/` |
+| `about.foil` | `/about` |
+| `pages/blog/index.foil` | `/blog` |
+| `pages/blog/first.md` | `/blog/first` |
+
+Pages are the `.foil` files directly in the site directory, and the `.foil` and `.md` files in `pages/` at any depth. Names use letters, digits, `-`, `_` and `.`. Hidden files and links to directories are left out. Two pages at one address are an error.
+
+### Markdown pages
+
+```md
++++
+title = "First post"
+date = 2026-12-23
+layout = "components/post.foil"
++++
+
+Written in *Markdown*.
+```
+
+The part between the `+++` lines is TOML. `title` is required, and `description`, `lang` and `layout` are optional. `layout` is a component with a `@slot`, where the text goes. Its props get the values of the same names. Other values are there for `@pages`; one that is nearly the name of a prop is an error.
+
+Markdown is [CommonMark](https://commonmark.org) with tables and `~~strikethrough~~`. Raw HTML is shown as text, and comments are left out. Headings get an `id` made from their text. `javascript:` URLs are errors, and `{`, `}` and `$` are ordinary text.
+
+### `@markdown`
+
+`@markdown "text/about.md"` writes a Markdown file into any page or component. The path follows the same rules as in `@use`, but ends with `.md`. If the file has values at the top, they are ignored.
+
+### `@pages`
+
+```foil
+@pages posts from "pages/blog"
+
+ul
+  @for post in posts
+    li
+      a href={post.url} "{post.title}"
+```
+
+`@pages name from "directory"` lists the pages directly in `pages` or a directory in it, except its `index`. Each has `url`, `title` and whatever else is at its top, apart from `layout`. Those with the latest `date` come first, and those without one last.
+
 ## Components
 
-A `.foil` file directly in the site directory is a page. A component is any other `.foil` file, and pages and components include it with `@use`.
+A component is a `.foil` file that is not a [page](#pages). Pages and other components include it with `@use`.
 
 ```foil
 @use "components/card.foil" as Card
@@ -131,7 +177,7 @@ article.card data-featured={featured}
     p "Nothing here yet."
 ```
 
-A component can have `@use`, `@data`, `@props`, `@style` and `@slot`. `@page` and `@theme` belong to pages, and `@props` and `@slot` to components.
+`@page` belongs to pages, and `@props` and `@slot` to components. Everything else can be in both.
 
 ### `@use`
 
@@ -175,9 +221,9 @@ Marks where content goes. An indented block below it is used when a call has non
 
 Every class that a component's `@style` names belongs to that component. The compiler adds a short suffix to it, there and in the `.class` shorthand of the component's elements, so `.card` in two components is two different classes.
 
-- Outside any other rule, each selector needs a class that is not in brackets, so that it cannot reach the rest of the page. `.card a` is fine and `a` is an error.
+- Outside any other rule, each selector in `@style` needs a class that is not in brackets, so that it cannot reach the rest of the page. `.card a` is fine and `a` is an error.
 - Classes that the component uses but does not style are left alone, for the page to style. So is anything in a written-out `class=`.
-- `$name` refers to the `@theme` of the page, so every page that uses the component has to define it.
+- `@style global` is not scoped.
 - The names of `@keyframes` are shared by the whole page.
 
 ### Limits
@@ -237,7 +283,7 @@ If only some items have it, `@if` and `@for` treat it as empty where it is missi
 
 Phase 1 output is fully determined, and the golden files in `crates/hotfoil-compiler/tests/fixtures` pin it.
 
-- The document is `<!doctype html><html lang="…"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>…</title>`, then the description `<meta>` if set, then one `<style>` if there is any CSS (`@theme`, then the styles of each component that is used, those it uses first, then the page's own), then `</head><body>…</body></html>`. No trailing newline.
+- The document is `<!doctype html><html lang="…"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>…</title>`, then the description `<meta>` if set, then one `<style>` if there is any CSS (`@theme`, then `@style global`, then `@style`; within each, the components that are used, each after those it uses, then the page itself), then `</head><body>…</body></html>`. No trailing newline.
 - Attributes are written `id`, then `class`, then the rest in source order, whether `id` and `class` come from shorthand or are written out. Values are always double-quoted. Flags are written bare. Void elements have no trailing slash.
 - Text escapes `&` and `<`. Attribute values escape `&`, `<` and `"`.
 - CSS is written as `selector{prop:value;prop:value}`. A semicolon separates a declaration from whatever follows it in the same block, and there is none before `}`. Selectors and values are otherwise unchanged.
@@ -245,13 +291,13 @@ Phase 1 output is fully determined, and the golden files in `crates/hotfoil-comp
 
 ## Grammar
 
-The rest of the line after `@use`, `@data`, `@for` and `@if`, and the inside of `@props`, are described above.
+The rest of the line after `@use`, `@data`, `@pages`, `@markdown`, `@style`, `@for` and `@if`, and the inside of `@props`, are described above.
 
 ```ebnf
 file       = { line } ;
 line       = INDENT ( comment | directive | element | call | text ) NEWLINE ;
 comment    = "//" { any } ;
-directive  = "@" ( "page" | "theme" | "style" | "use" | "props" | "slot" | "data" | "for" | "if" | "else" ) ;       (* body is its indented block *)
+directive  = "@" ( "page" | "theme" | "style" | "use" | "props" | "slot" | "data" | "for" | "if" | "else" | "markdown" | "pages" ) ;       (* body is its indented block *)
 element    = head { SP attr } [ SP text ] ;
 head       = tag { shorthand } | shorthand { shorthand } ;
 shorthand  = "." name | "#" name ;
@@ -264,7 +310,3 @@ tag        = lower { lower | digit | "-" } ;
 name       = ( letter | "_" | "-" ) { letter | digit | "_" | "-" } ;
 attr-name  = ( letter | "_" ) { letter | digit | "_" | "-" | ":" } ;
 ```
-
-## Phase 2 preview
-
-`"""` block strings and Markdown content.

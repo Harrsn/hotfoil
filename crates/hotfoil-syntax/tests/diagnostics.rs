@@ -291,7 +291,7 @@ fn text() {
             r#"p "say "hi"""#,
             "1:9: nothing can follow the text | attributes go before the text; write a quote inside it as `\\\"`".into(),
         ),
-        (r#"p """"#, "1:3: block strings arrive in Phase 2".into()),
+        (r#"p """"#, "1:3: text cannot span lines | put longer text in a `.md` file and include it with `@markdown`".into()),
     ];
     let cases: Vec<_> = owned.iter().map(|(s, e)| (*s, e.as_str())).collect();
     check(&cases);
@@ -306,7 +306,7 @@ fn directives() {
         ),
         (
             "@media",
-            "1:1: unknown directive `@media` | the directives are `@data`, `@else`, `@for`, `@if`, `@page`, `@props`, `@slot`, `@style`, `@theme`, `@use`",
+            "1:1: unknown directive `@media` | the directives are `@data`, `@else`, `@for`, `@if`, `@markdown`, `@page`, `@pages`, `@props`, `@slot`, `@style`, `@theme`, `@use`",
         ),
         (
             "main\n  @style\n    a\n      b: c",
@@ -447,6 +447,52 @@ fn data() {
             "2:3: `@data` is allowed only at the top level",
         ),
     ]);
+}
+
+#[test]
+fn markdown_and_listings() {
+    let form = "expected `@markdown \"path\"` | for example `@markdown \"text/about.md\"`";
+    for bad in ["", " x.md", " \"x.md\" y", " \"x y.md\""] {
+        assert_eq!(
+            problems(&format!("p\n  @markdown{bad}")),
+            [format!("2:3: {form}")]
+        );
+    }
+    let path = "write it from the site directory with `/`, using letters, digits, `-`, `_` and `.`, and end it with `.md`";
+    check(&[
+        (
+            "@markdown \"../x.md\"",
+            &format!("1:12: invalid Markdown path | {path}"),
+        ),
+        (
+            "@markdown \"x.md\"\n  p",
+            "2:1: `@markdown` cannot have an indented block",
+        ),
+        (
+            "@pages x",
+            "1:1: expected `@pages name from \"directory\"` | for example `@pages posts from \"pages/blog\"`",
+        ),
+        (
+            "p\n  @pages x from \"pages\"",
+            "2:3: `@pages` is allowed only at the top level",
+        ),
+        (
+            "@pages x from \"pages\"\n  p",
+            "2:1: `@pages` cannot have an indented block",
+        ),
+        (
+            "@style globl",
+            "1:7: nothing can follow `@style` on its line",
+        ),
+    ]);
+    let directory = "name a directory in `pages`, such as `pages/blog`, without a `/` at the end";
+    for bad in ["", "blog", "pages/", "pages/../x", "/pages", "pagesx"] {
+        assert_eq!(
+            problems(&format!("@pages x from \"{bad}\"")),
+            [format!("1:16: invalid directory | {directory}")],
+            "{bad}"
+        );
+    }
 }
 
 #[test]

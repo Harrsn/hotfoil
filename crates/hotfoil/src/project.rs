@@ -1,110 +1,298 @@
-//! Reading a site's directory and compiling its pages.
+//! Reading a site's directory and compiling its pages, on every core and only
+//! as far as something changed.
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::num::NonZero;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::SystemTime;
 
-use hotfoil_compiler::Library;
+use hotfoil_compiler::{Library, page_url};
 use hotfoil_server::{PublicFile, public_files};
-use hotfoil_syntax::{MAX_DEPTH, MAX_SOURCE_BYTES};
+use hotfoil_syntax::{MAX_DEPTH, MAX_SOURCE_BYTES, is_source_path};
 
 /// The directory whose files are published unchanged.
 pub(crate) const PUBLIC: &str = "public";
+/// The directory whose `.foil` and `.md` files are pages at any depth.
+pub(crate) const PAGES: &str = "pages";
+
+/// Below this many pages, starting another thread costs more than it saves.
+const PAGES_PER_THREAD: usize = 8;
 
 /// Everything a site publishes.
 pub(crate) struct Project {
     pub(crate) pages: Vec<Page>,
     pub(crate) files: Vec<PublicFile>,
+    /// How many pages were compiled. The others had not changed.
+    pub(crate) compiled: usize,
 }
 
 /// A compiled page.
 pub(crate) struct Page {
     /// `/` or `/about`.
     pub(crate) url: String,
-    /// `index.html` or `about/index.html`.
-    pub(crate) output: String,
-    pub(crate) html: String,
+    pub(crate) html: Arc<str>,
 }
 
-impl Project {
-    /// Compiles every `.foil` file directly in `root`, with the components and
-    /// data they use, and lists `public/`. The error is a report of every problem, ready
-    /// to print. `root` has to be a real path, with no symlinks in it.
-    ///
-    /// Adds the path of every other file it looked for to `used`, found or not,
-    /// because each of them appearing or changing can change the result.
-    pub(crate) fn load(root: &Path, used: &mut Vec<PathBuf>) -> Result<Self, String> {
-        let mut problems = Vec::new();
-        let mut sources = Vec::new();
-        for name in page_names(root)? {
-            match page_source(root, &name) {
-                Ok(source) => sources.push((name, source)),
-                Err(problem) => problems.push(problem),
-            }
+impl Page {
+    /// `index.html` or `about/index.html`.
+    pub(crate) fn output(&self) -> String {
+        match self.url.trim_start_matches('/') {
+            "" => "index.html".to_owned(),
+            path => format!("{path}/index.html"),
         }
-        if sources.is_empty() && problems.is_empty() {
-            problems.push(format!("error: no .foil files in {}", root.display()));
-        }
-        let mut library = Library::default();
-        for (name, source) in &sources {
-            library.add_page(name, source);
-        }
-        let pages = compile(root, library, used, &mut problems, MAX_DEPTH);
+    }
+}
 
-        let files = public_files(&root.join(PUBLIC)).unwrap_or_else(|error| {
+/// Builds a site, and remembers enough to build it again quickly.
+pub(crate) struct Builder {
+    /// A real path, with no symlinks in it.
+    root: PathBuf,
+    /// Pages that compiled, by path.
+    pages: HashMap<String, Cached>,
+    /// What each file that a cached page depends on was like at the time.
+    stamps: HashMap<String, Option<Stamp>>,
+    /// The members of each listed directory at the time.
+    listings: HashMap<String, Vec<String>>,
+}
+
+struct Cached {
+    html: Arc<str>,
+    dependencies: Dependencies,
+}
+
+#[derive(Default)]
+struct Dependencies {
+    /// Every file that went into the page, itself included.
+    files: Vec<String>,
+    /// The directories whose pages it lists.
+    directories: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+/// What one thread made of its share of the pages.
+#[derive(Default)]
+struct Share {
+    pages: Vec<(String, Cached)>,
+    problems: Vec<String>,
+    /// Every file it looked for, and what it was like just before reading.
+    stamps: HashMap<String, Option<Stamp>>,
+    listings: HashMap<String, Vec<String>>,
+}
+
+impl Builder {
+    pub(crate) fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            pages: HashMap::new(),
+            stamps: HashMap::new(),
+            listings: HashMap::new(),
+        }
+    }
+
+    /// Compiles every page that could have changed since the last time, and
+    /// lists `public/`. The error is a report of every problem, ready to print.
+    ///
+    /// `changed` are files that changed for certain. A file can be written
+    /// twice within the resolution of its timestamp, so that is not enough.
+    ///
+    /// Adds the path of every file it looked for to `used`, found or not,
+    /// because each of them appearing or changing can change the result.
+    pub(crate) fn build(
+        &mut self,
+        changed: &[PathBuf],
+        used: &mut Vec<PathBuf>,
+    ) -> Result<Project, String> {
+        let mut problems = Vec::new();
+        let paths = page_paths(&self.root, &mut problems)?;
+        if paths.is_empty() && problems.is_empty() {
+            problems.push(format!("error: no pages in {}", self.root.display()));
+        }
+        check_addresses(&paths, &mut problems);
+
+        self.forget_changed(changed);
+        self.pages
+            .retain(|path, _| paths.binary_search(path).is_ok());
+        let stale: Vec<&str> = paths
+            .iter()
+            .filter(|path| !self.pages.contains_key(*path))
+            .map(String::as_str)
+            .collect();
+        let compiled = stale.len();
+        for share in compile_all(&self.root, &stale) {
+            self.pages.extend(share.pages);
+            self.stamps.extend(share.stamps);
+            self.listings.extend(share.listings);
+            problems.extend(share.problems);
+        }
+        // A shared component is checked by every thread that uses it.
+        let mut seen = HashSet::new();
+        problems.retain(|problem| seen.insert(problem.clone()));
+        used.extend(self.stamps.keys().map(|path| self.root.join(path)));
+
+        let files = public_files(&self.root.join(PUBLIC)).unwrap_or_else(|error| {
             problems.push(format!("error: {error}"));
             Vec::new()
         });
+        let pages: Vec<_> = paths
+            .iter()
+            .filter_map(|path| {
+                let html = Arc::clone(&self.pages.get(path)?.html);
+                let url = page_url(path);
+                Some(Page { url, html })
+            })
+            .collect();
+        let urls: HashSet<_> = files.iter().map(|file| file.url.as_str()).collect();
         for page in &pages {
-            let output = format!("/{}", page.output);
-            for file in files
-                .iter()
-                .filter(|f| f.url == page.url || f.url == output)
-            {
-                problems.push(format!(
-                    "error: {PUBLIC}{} and the page {} have the same address",
-                    file.url, page.url
-                ));
+            for url in [page.url.clone(), format!("/{}", page.output())] {
+                if urls.contains(url.as_str()) {
+                    problems.push(format!(
+                        "error: {PUBLIC}{url} and the page {} have the same address",
+                        page.url
+                    ));
+                }
             }
         }
         if problems.is_empty() {
-            Ok(Self { pages, files })
+            Ok(Project {
+                pages,
+                files,
+                compiled,
+            })
         } else {
             Err(printable(&problems.join("\n\n")))
         }
     }
+
+    /// Drops every page that depends on something that is not as it was.
+    fn forget_changed(&mut self, changed: &[PathBuf]) {
+        let changed: HashSet<&Path> = changed.iter().map(PathBuf::as_path).collect();
+        let root = &self.root;
+        let mut fresh = HashMap::new();
+        self.stamps.retain(|path, stamp| {
+            let full = root.join(path);
+            // An event for a directory says nothing about what is in it.
+            let same =
+                !full.ancestors().any(|path| changed.contains(path)) && Stamp::of(&full) == *stamp;
+            fresh.insert(path.clone(), same);
+            same
+        });
+        self.listings
+            .retain(|directory, members| list(root, directory).is_ok_and(|now| now == *members));
+        let listings = &self.listings;
+        self.pages.retain(|_, page| {
+            let files = &page.dependencies.files;
+            files.iter().all(|path| fresh.get(path) == Some(&true))
+                && page
+                    .dependencies
+                    .directories
+                    .iter()
+                    .all(|directory| listings.contains_key(directory))
+        });
+    }
 }
 
-/// Reads the files that `library` still needs, then those that they need,
-/// and compiles the pages once there are none left.
+impl Stamp {
+    fn of(path: &Path) -> Option<Self> {
+        let metadata = fs::metadata(path).ok()?;
+        Some(Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
+}
+
+/// Compiles pages on as many threads as are worth it.
+fn compile_all(root: &Path, paths: &[&str]) -> Vec<Share> {
+    let cores = std::thread::available_parallelism().map_or(1, NonZero::get);
+    let threads = cores.min(paths.len().div_ceil(PAGES_PER_THREAD)).max(1);
+    if threads == 1 {
+        return vec![compile_share(root, paths)];
+    }
+    let shares = paths.chunks(paths.len().div_ceil(threads));
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = shares
+            .map(|paths| scope.spawn(move || compile_share(root, paths)))
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| {
+                thread.join().unwrap_or_else(|_| Share {
+                    problems: vec![
+                        "error: the compiler crashed; please report this with the site".to_owned(),
+                    ],
+                    ..Share::default()
+                })
+            })
+            .collect()
+    })
+}
+
+fn compile_share(root: &Path, paths: &[&str]) -> Share {
+    let mut share = Share::default();
+    let mut sources = Vec::new();
+    for path in paths {
+        match read_source(root, path, &mut share) {
+            Ok(source) => sources.push((*path, source)),
+            Err(error) => share.problems.push(format!("{path}: error: {error}")),
+        }
+    }
+    let mut library = Library::default();
+    for (path, source) in &sources {
+        library.add_page(path, source);
+    }
+    compile(root, library, &mut share, MAX_DEPTH);
+    share
+}
+
+/// Reads the files that `library` still needs, then those that they need, and
+/// compiles the pages once there are none left.
 ///
 /// This is recursive because the library borrows the sources: each call keeps
 /// the ones it read alive for the calls below it. A page cannot nest deeper than
 /// `MAX_DEPTH`, so a longer chain could not compile anyway.
-fn compile(
-    root: &Path,
-    library: Library<'_>,
-    used: &mut Vec<PathBuf>,
-    problems: &mut Vec<String>,
-    levels_left: usize,
-) -> Vec<Page> {
+fn compile(root: &Path, library: Library<'_>, share: &mut Share, levels_left: usize) {
     let missing = library.missing();
-    if missing.is_empty() {
-        return finish(library, problems);
+    let directories = library.missing_listings();
+    if missing.is_empty() && directories.is_empty() {
+        return finish(library, share);
     }
     if levels_left == 0 {
-        problems.push(format!(
+        share.problems.push(format!(
             "error: components use each other more than {MAX_DEPTH} levels deep, at {}",
             missing.join(", ")
         ));
-        return Vec::new();
+        return;
     }
     let read: Vec<_> = missing
         .into_iter()
-        .map(|path| (path, read_used(root, path)))
+        .map(|path| (path, read_source(root, path, share)))
         .collect();
-    used.extend(read.iter().map(|(path, _)| root.join(path)));
-    // From here on the library borrows from `read` as well.
+    let listed: Vec<_> = directories
+        .into_iter()
+        .map(|directory| {
+            let pages = list(root, directory).map(|paths| {
+                share.listings.insert(directory.to_owned(), paths.clone());
+                paths
+                    .into_iter()
+                    .map(|path| {
+                        let source = read_source(root, &path, share);
+                        (path, source)
+                    })
+                    .collect::<Vec<_>>()
+            });
+            (directory, pages)
+        })
+        .collect();
+
+    // From here on the library borrows from what was read as well.
     let mut library: Library<'_> = library;
     for (path, source) in &read {
         match source {
@@ -112,31 +300,62 @@ fn compile(
             Err(error) => library.add_unreadable(path, error.to_string()),
         }
     }
-    compile(root, library, used, problems, levels_left - 1)
+    for (directory, pages) in &listed {
+        match pages {
+            Ok(pages) => {
+                let mut paths = Vec::new();
+                for (path, source) in pages {
+                    // One that cannot be read is a problem of its own page.
+                    if let Ok(source) = source {
+                        library.add_listed(path, source);
+                        paths.push(path.as_str());
+                    }
+                }
+                library.add_listing(directory, paths);
+            }
+            Err(error) => library.add_unreadable(directory, error.to_string()),
+        }
+    }
+    compile(root, library, share, levels_left - 1);
 }
 
-fn finish(library: Library<'_>, problems: &mut Vec<String>) -> Vec<Page> {
+fn finish(library: Library<'_>, share: &mut Share) {
     let site = match library.finish() {
         Ok(site) => site,
         Err(found) => {
-            problems.extend(found.into_iter().map(|p| p.report));
-            return Vec::new();
+            share.problems.extend(found.into_iter().map(|p| p.report));
+            return;
         }
     };
-    let mut pages = Vec::new();
-    for (name, result) in site.pages() {
+    for (path, result) in site.pages() {
         match result {
-            Ok(page) => pages.push(Page::new(name, page.html)),
-            Err(found) => problems.extend(found.into_iter().map(|p| p.report)),
+            Ok(page) => {
+                let used = site.dependencies(path);
+                let owned = |paths: Vec<&str>| paths.into_iter().map(str::to_owned).collect();
+                let page = Cached {
+                    html: page.html.into(),
+                    dependencies: Dependencies {
+                        files: owned(used.files),
+                        directories: owned(used.directories),
+                    },
+                };
+                share.pages.push((path.to_owned(), page));
+            }
+            Err(found) => share.problems.extend(found.into_iter().map(|p| p.report)),
         }
     }
-    pages
 }
 
-/// Reads a component or data file. The parser allows no `..` in `path`, and this makes sure
-/// that no symlink leads out of the site either.
-fn read_used(root: &Path, path: &str) -> io::Result<String> {
-    let file = root.join(path).canonicalize()?;
+/// Reads a file of the site. The compiler asks only for paths without `..`,
+/// and this makes sure that no symlink leads out of the site either.
+fn read_source(root: &Path, path: &str, share: &mut Share) -> io::Result<String> {
+    let full = root.join(path);
+    // Before reading, so that a change in between is noticed the next time.
+    share
+        .stamps
+        .entry(path.to_owned())
+        .or_insert_with(|| Stamp::of(&full));
+    let file = full.canonicalize()?;
     if !file.starts_with(root) {
         return Err(io::Error::other(
             "it is a link to outside the site directory",
@@ -145,49 +364,95 @@ fn read_used(root: &Path, path: &str) -> io::Result<String> {
     read(&file)
 }
 
-impl Page {
-    fn new(name: &str, html: String) -> Self {
-        let stem = name.strip_suffix(".foil").unwrap_or(name);
-        let (url, output) = if stem == "index" {
-            ("/".to_owned(), "index.html".to_owned())
-        } else {
-            (format!("/{stem}"), format!("{stem}/index.html"))
-        };
-        Self { url, output, html }
-    }
-}
-
-/// The names of the `.foil` files directly in `dir`, sorted.
-fn page_names(dir: &Path) -> Result<Vec<String>, String> {
-    let failed = |error: io::Error| format!("error: cannot read {}: {error}", dir.display());
-    let mut names = Vec::new();
-    for entry in fs::read_dir(dir).map_err(failed)? {
-        // A name that is not UTF-8 becomes one that `page_source` rejects.
-        let name = entry
-            .map_err(failed)?
-            .file_name()
-            .to_string_lossy()
-            .into_owned();
-        // Hidden files include the temporary ones that editors make.
-        if name.ends_with(".foil") && !name.starts_with('.') {
-            names.push(name);
+/// The paths of all pages, sorted. Reports files that cannot be pages.
+fn page_paths(root: &Path, problems: &mut Vec<String>) -> Result<Vec<String>, String> {
+    let mut paths = Vec::new();
+    for name in names(root).map_err(|e| format!("error: cannot read {}: {e}", root.display()))? {
+        if name.0.ends_with(".foil") && !name.1 {
+            paths.push(name.0);
         }
     }
-    names.sort();
+    let mut directories = vec![PAGES.to_owned()];
+    while let Some(directory) = directories.pop() {
+        let entries = match names(&root.join(&directory)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                problems.push(format!("error: cannot read {directory}: {error}"));
+                continue;
+            }
+        };
+        for (name, is_directory) in entries {
+            let path = format!("{directory}/{name}");
+            if is_directory {
+                directories.push(path);
+            } else if is_page(&name) {
+                paths.push(path);
+            }
+        }
+    }
+    paths.retain(|path| {
+        let valid = is_source_path(path, "");
+        if !valid {
+            problems.push(format!(
+                "{path}: error: page names can use only letters, digits, `-`, `_` and `.`"
+            ));
+        }
+        valid
+    });
+    paths.sort();
+    Ok(paths)
+}
+
+fn is_page(name: &str) -> bool {
+    name.ends_with(".foil") || name.ends_with(".md")
+}
+
+/// The names in a directory and whether each is a directory itself. Leaves out
+/// hidden ones, which include the temporary files that editors make. Symlinks
+/// to directories are not followed, which also rules out loops.
+fn names(directory: &Path) -> io::Result<Vec<(String, bool)>> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        // A name that is not UTF-8 becomes one that is not valid for a page.
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with('.') {
+            names.push((name, entry.file_type()?.is_dir()));
+        }
+    }
     Ok(names)
 }
 
-fn page_source(root: &Path, name: &str) -> Result<String, String> {
-    let stem = name.strip_suffix(".foil").unwrap_or(name);
-    if !stem
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    {
-        return Err(format!(
-            "{name}: error: page names can use only letters, digits, `-`, `_` and `.`"
-        ));
+/// The pages directly in a directory, sorted, without the `index` that is
+/// probably where they are listed.
+fn list(root: &Path, directory: &str) -> io::Result<Vec<String>> {
+    let mut paths: Vec<_> = names(&root.join(directory))?
+        .into_iter()
+        .filter(|(name, is_directory)| {
+            !is_directory && is_page(name) && !matches!(name.as_str(), "index.foil" | "index.md")
+        })
+        .map(|(name, _)| format!("{directory}/{name}"))
+        // Those with other names are reported as pages.
+        .filter(|path| is_source_path(path, ""))
+        .collect();
+    paths.sort();
+    Ok(paths)
+}
+
+/// Reports pages that would end up at the same address.
+fn check_addresses(paths: &[String], problems: &mut Vec<String>) {
+    let mut by_url: BTreeMap<String, &str> = BTreeMap::new();
+    for path in paths {
+        let url = page_url(path);
+        if let Some(other) = by_url.get(&url) {
+            problems.push(format!(
+                "error: {other} and {path} have the same address, {url}"
+            ));
+        } else {
+            by_url.insert(url, path);
+        }
     }
-    read(&root.join(name)).map_err(|error| format!("{name}: error: {error}"))
 }
 
 /// Reads a source file, but no more of it than it takes to see that it is too
@@ -222,4 +487,135 @@ fn printable(report: &str) -> String {
 pub(crate) fn count(n: usize, what: &str) -> String {
     let plural = if n == 1 { "" } else { "s" };
     format!("{n} {what}{plural}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Site {
+        root: PathBuf,
+        builder: Builder,
+    }
+
+    impl Site {
+        fn new(name: &str, files: &[(&str, &str)]) -> Self {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/project-tests")
+                .join(name);
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            let root = root.canonicalize().unwrap();
+            let site = Self {
+                builder: Builder::new(root.clone()),
+                root,
+            };
+            for (path, source) in files {
+                site.write(path, source);
+            }
+            site
+        }
+
+        fn write(&self, path: &str, source: &str) {
+            let path = self.root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, source).unwrap();
+        }
+
+        /// Builds after changing some files. Returns how many pages were
+        /// compiled and checks that the result is the same as from scratch.
+        fn build(&mut self, changed: &[&str]) -> Result<usize, String> {
+            let changed: Vec<_> = changed.iter().map(|path| self.root.join(path)).collect();
+            let project = self.builder.build(&changed, &mut Vec::new())?;
+            let pages = |project: Project| -> Vec<_> {
+                let pages = project.pages.into_iter();
+                pages.map(|page| (page.url, page.html)).collect()
+            };
+            let compiled = project.compiled;
+            let mut scratch = Builder::new(self.root.clone());
+            let expected = scratch.build(&[], &mut Vec::new()).unwrap();
+            assert_eq!(pages(project), pages(expected));
+            Ok(compiled)
+        }
+    }
+
+    const PAGE: &str = "@page\n  title: T\n";
+
+    #[test]
+    fn a_change_recompiles_only_the_pages_that_depend_on_it() {
+        let a = format!("@use \"c/a.foil\" as A\n{PAGE}A\n");
+        let b = format!("@use \"c/b.foil\" as B\n@data x from \"d/x.toml\"\n{PAGE}B\n\"{{x}}\"\n");
+        let list =
+            format!("@pages all from \"pages/blog\"\n{PAGE}@for p in all\n  \"{{p.title}}\"\n");
+        let mut site = Site::new(
+            "dependents",
+            &[
+                ("a.foil", &a),
+                ("b.foil", &b),
+                ("list.foil", &list),
+                ("plain.foil", PAGE),
+                ("c/a.foil", "@use \"c/shared.foil\" as S\nS\n"),
+                ("c/b.foil", "@use \"c/shared.foil\" as S\nS\ni \"b\"\n"),
+                ("c/shared.foil", "b \"1\"\n"),
+                ("d/x.toml", "x = 1"),
+                (
+                    "pages/blog/one.md",
+                    "+++\ntitle = \"One\"\nlayout = \"c/l.foil\"\n+++\n@",
+                ),
+                ("c/l.foil", "@slot\n@markdown \"t.md\"\n"),
+                ("t.md", "t"),
+            ],
+        );
+        assert_eq!(site.build(&[]), Ok(5));
+        assert_eq!(site.build(&[]), Ok(0));
+        for (path, source, compiled) in [
+            ("c/a.foil", "b \"alone now\"\n", 1),
+            ("c/shared.foil", "b \"2\"\n", 1),
+            ("d/x.toml", "x = 22", 1),
+            // The list shows the title of the post, not its text.
+            ("t.md", "changed", 1),
+            (
+                "pages/blog/one.md",
+                "+++\ntitle = \"Uno\"\nlayout = \"c/l.foil\"\n+++\n",
+                2,
+            ),
+            ("pages/blog/two.md", "+++\ntitle = \"Two\"\n+++\n", 2),
+            ("pages/blog/index.foil", PAGE, 1),
+        ] {
+            site.write(path, source);
+            assert_eq!(site.build(&[path]), Ok(compiled), "{path}");
+        }
+        fs::remove_file(site.root.join("pages/blog/two.md")).unwrap();
+        assert_eq!(site.build(&[]), Ok(1));
+    }
+
+    #[test]
+    fn a_change_that_the_timestamp_hides_is_not_missed() {
+        let mut site = Site::new("timestamp", &[("a.foil", PAGE), ("b.foil", PAGE)]);
+        assert_eq!(site.build(&[]), Ok(2));
+        // Nothing changed, but the event says so.
+        assert_eq!(site.build(&["a.foil"]), Ok(1));
+        // The watcher lost track, and names the whole directory.
+        assert_eq!(site.build(&[""]), Ok(2));
+    }
+
+    #[test]
+    fn errors_do_not_stay_after_a_fix() {
+        let page = format!("@use \"c/a.foil\" as A\n{PAGE}A\n");
+        let mut site = Site::new("errors", &[("a.foil", &page), ("b.foil", PAGE)]);
+        assert!(
+            site.build(&[])
+                .unwrap_err()
+                .contains("cannot read `c/a.foil`")
+        );
+        site.write("c/a.foil", "mian\n");
+        assert!(
+            site.build(&["c/a.foil"])
+                .unwrap_err()
+                .contains("unknown tag")
+        );
+        site.write("c/a.foil", "main\n");
+        assert!(site.build(&["c/a.foil"]).is_ok());
+        assert_eq!(site.build(&[]), Ok(0));
+    }
 }

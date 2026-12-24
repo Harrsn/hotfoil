@@ -11,6 +11,7 @@ pub struct Ast<'s> {
     pub(crate) attrs: Vec<Attr<'s>>,
     pub(crate) first_body: Option<NodeId>,
     pub(crate) first_style: Option<NodeId>,
+    pub(crate) first_global: Option<NodeId>,
     /// The `@page` block, if there is one.
     pub page: Option<Page<'s>>,
     /// Every `@theme` entry, in source order.
@@ -21,6 +22,10 @@ pub struct Ast<'s> {
     pub uses: Vec<Use<'s>>,
     /// Every `@data`, in source order.
     pub data: Vec<Data<'s>>,
+    /// Every `@pages`, in source order.
+    pub listings: Vec<Listing<'s>>,
+    /// The first `@style global` directive, if there is one.
+    pub global_span: Option<Span>,
     /// Every `@props` entry, in source order.
     pub props: Vec<Prop<'s>>,
     /// The `@props` directive itself, if there is one.
@@ -36,10 +41,25 @@ impl<'s> Ast<'s> {
         self.siblings(self.first_body)
     }
 
+    /// The top-level rules of every `@style global` block, joined in source
+    /// order.
+    #[must_use]
+    pub fn global_style(&self) -> Children<'_, 's> {
+        self.siblings(self.first_global)
+    }
+
     /// The top-level rules of every `@style` block, joined in source order.
     #[must_use]
     pub fn style(&self) -> Children<'_, 's> {
         self.siblings(self.first_style)
+    }
+
+    /// The paths that `@markdown` names, wherever they are.
+    pub fn markdown(&self) -> impl Iterator<Item = &'s str> {
+        self.nodes.iter().filter_map(|node| match node.kind {
+            NodeKind::Markdown { path } => Some(path),
+            _ => None,
+        })
     }
 
     /// The children of `node`. An element's own text comes before its block.
@@ -115,6 +135,11 @@ pub enum NodeKind<'s> {
     },
     /// `@else`. Always the next sibling of an [`NodeKind::If`].
     Else,
+    /// `@markdown "path"`. The node's span ends after the closing quote.
+    Markdown {
+        /// The path, with the same guarantees as [`Use::path`].
+        path: &'s str,
+    },
     /// A run of plain text.
     Text(Str<'s>),
     /// `*emphasis*`
@@ -207,6 +232,18 @@ pub struct Data<'s> {
     pub name: &'s str,
     /// The path, with the same guarantees as [`Use::path`].
     pub path: &'s str,
+}
+
+/// `@pages posts from "pages/blog"`.
+#[derive(Clone, Copy, Debug)]
+pub struct Listing<'s> {
+    /// The whole line.
+    pub span: Span,
+    /// The name that the list gets.
+    pub name: &'s str,
+    /// The directory, relative to the site directory, without a `/` at either
+    /// end. It has the same guarantees as [`Use::path`].
+    pub directory: &'s str,
 }
 
 /// `name: type` or `name: type = default` in `@props`.

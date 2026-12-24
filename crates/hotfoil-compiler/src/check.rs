@@ -34,6 +34,7 @@ pub(crate) fn file<'s>(
     imports: &Imports<'s>,
     data: &Shapes<'_, 's>,
     files: &[File<'s>],
+    has_markdown: &dyn Fn(&str) -> Result<(), String>,
     report: &mut Reporter,
 ) {
     let mut checker = Checker {
@@ -41,6 +42,7 @@ pub(crate) fn file<'s>(
         imports,
         data,
         files,
+        has_markdown,
         report,
         items: Vec::new(),
     };
@@ -79,11 +81,21 @@ const fn kinds(kind: PropType) -> Kinds {
     }
 }
 
+/// The kinds of value that a prop takes.
+pub(crate) const fn accepted(want: PropType) -> Kinds {
+    match want {
+        PropType::String => Kinds::TEXT,
+        _ => kinds(want),
+    }
+}
+
 struct Checker<'a, 's> {
     file: &'a File<'s>,
     imports: &'a Imports<'s>,
     data: &'a Shapes<'a, 's>,
     files: &'a [File<'s>],
+    /// Why a Markdown file cannot be used, if it cannot.
+    has_markdown: &'a dyn Fn(&str) -> Result<(), String>,
     report: &'a mut Reporter,
     /// The names from each `@for` around the current node, innermost last.
     items: Vec<(&'s str, Option<&'a Shape<'s>>)>,
@@ -108,23 +120,23 @@ impl<'a, 's> Checker<'a, 's> {
                     }
                 }
             }
-            Role::Component => {
-                let page = ast.page.map(|p| p.span);
-                for (span, name) in [(page, "page"), (ast.theme_span, "theme")] {
-                    if let Some(span) = span {
-                        self.report
-                            .report(span, format!("a component cannot have `@{name}`"))
-                            .help("it belongs in the pages that use the component");
-                    }
+            Role::Component | Role::Listed => {
+                if let Some(page) = ast.page {
+                    self.report
+                        .report(page.span, "a component cannot have `@page`")
+                        .help("it belongs in the pages that use the component");
                 }
             }
         }
     }
 
     fn data_names(&mut self) {
-        for data in &self.file.ast.data {
-            if self.file.props().iter().any(|prop| prop.name == data.name) {
-                self.name_taken(data.name, data.span);
+        let ast = &self.file.ast;
+        let data = ast.data.iter().map(|data| (data.name, data.span));
+        let listings = ast.listings.iter().map(|pages| (pages.name, pages.span));
+        for (name, span) in data.chain(listings) {
+            if self.file.props().iter().any(|prop| prop.name == name) {
+                self.name_taken(name, span);
             }
         }
     }
@@ -178,6 +190,12 @@ impl<'a, 's> Checker<'a, 's> {
                 NodeKind::For { item, list } => {
                     self.repeat(node, item, list);
                     continue;
+                }
+                NodeKind::Markdown { path } => {
+                    if let Err(reason) = (self.has_markdown)(path) {
+                        self.report
+                            .report(node.span, format!("cannot read `{path}`: {reason}"));
+                    }
                 }
                 NodeKind::If { condition } => {
                     // Every kind of value can be empty or missing.
@@ -456,11 +474,7 @@ impl<'a, 's> Checker<'a, 's> {
                 return;
             };
             let have = have.kinds();
-            let takes = match want {
-                PropType::String => Kinds::TEXT,
-                _ => kinds(want),
-            };
-            if !have.overlaps(takes) {
+            if !have.overlaps(accepted(want)) {
                 self.report.report(
                     span,
                     format!(

@@ -1,6 +1,7 @@
 //! What the server serves.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::PublicFile;
 
@@ -13,7 +14,7 @@ pub struct Site {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Route {
-    Page(String),
+    Page(Arc<str>),
     File(PublicFile),
 }
 
@@ -28,8 +29,8 @@ impl Site {
     }
 
     /// Adds a compiled page, for example at `/about`.
-    pub fn add_page(&mut self, url: String, html: String) {
-        self.routes.insert(url, Route::Page(html));
+    pub fn add_page(&mut self, url: String, html: impl Into<Arc<str>>) {
+        self.routes.insert(url, Route::Page(html.into()));
     }
 
     /// Adds a static file at its own URL.
@@ -91,8 +92,8 @@ mod tests {
     #[test]
     fn only_pages_ignore_a_trailing_slash() {
         let mut site = Site::default();
-        site.add_page("/".into(), "home".into());
-        site.add_page("/about".into(), "about".into());
+        site.add_page("/".into(), "home");
+        site.add_page("/about".into(), "about");
         site.add_file(PublicFile {
             url: "/a.txt".into(),
             path: "a.txt".into(),

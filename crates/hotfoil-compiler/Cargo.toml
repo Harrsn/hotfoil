@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 hotfoil-syntax.workspace = true
+pulldown-cmark.workspace = true
 toml.workspace = true
 
 [dev-dependencies]

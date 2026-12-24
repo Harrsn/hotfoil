@@ -2,8 +2,8 @@
 //! Quoted text is in `inline.rs`, style and theme lines in `css.rs`.
 
 use crate::ast::{
-    Ast, Attr, Call, Data, Element, Node, NodeId, NodeKind, Page, Prop, PropType, Str, ThemeToken,
-    Use,
+    Ast, Attr, Call, Data, Element, Listing, Node, NodeId, NodeKind, Page, Prop, PropType, Str,
+    ThemeToken, Use,
 };
 use crate::{Diagnostic, Span, tags};
 
@@ -19,11 +19,12 @@ pub const MAX_DEPTH: usize = 256;
 /// first few, and finding the line of each one costs a scan of the file.
 pub const MAX_DIAGNOSTICS: usize = 100;
 
-const DIRECTIVES: [&str; 10] = [
-    "data", "else", "for", "if", "page", "props", "slot", "style", "theme", "use",
+const DIRECTIVES: [&str; 12] = [
+    "data", "else", "for", "if", "markdown", "page", "pages", "props", "slot", "style", "theme",
+    "use",
 ];
 /// The directives that are part of the markup.
-const INNER_DIRECTIVES: [&str; 4] = ["else", "for", "if", "slot"];
+const INNER_DIRECTIVES: [&str; 5] = ["else", "for", "if", "markdown", "slot"];
 const PROP_TYPES: [PropType; 4] = [
     PropType::String,
     PropType::Url,
@@ -63,6 +64,7 @@ pub(crate) enum FrameKind {
     Theme,
     Props,
     Style,
+    GlobalStyle,
     Rule,
     Emphasis,
     Strong,
@@ -112,6 +114,8 @@ pub(crate) struct Parser<'s> {
     in_tab_run: bool,
     /// The end of the style tree, so a later `@style` continues it.
     last_style: Option<NodeId>,
+    /// The same for `@style global`.
+    last_global: Option<NodeId>,
     /// Page keys seen so far, valid or not.
     page_keys: Vec<&'s str>,
     /// Whether something in `@page` was unreadable, so a key may be missing
@@ -140,6 +144,7 @@ impl<'s> Parser<'s> {
             leaf: None,
             in_tab_run: false,
             last_style: None,
+            last_global: None,
             page_keys: Vec::new(),
             page_is_damaged: false,
             broken_if: None,
@@ -319,7 +324,9 @@ impl<'s> Parser<'s> {
             Some(FrameKind::Page) => self.page_entry(line),
             Some(FrameKind::Theme) => self.theme_entry(line),
             Some(FrameKind::Props) => self.prop_entry(line),
-            Some(FrameKind::Style | FrameKind::Rule) => self.style_line(line),
+            Some(FrameKind::Style | FrameKind::GlobalStyle | FrameKind::Rule) => {
+                self.style_line(line)
+            }
             _ => self.markup(line),
         }
     }
@@ -374,6 +381,8 @@ impl<'s> Parser<'s> {
         match name {
             "use" => return self.use_directive(line),
             "data" => return self.data_directive(line),
+            "pages" => return self.pages_directive(line),
+            "markdown" => return self.markdown_directive(line),
             "for" => return self.for_directive(line),
             "if" => {
                 let ok = self.if_directive(line);
@@ -384,7 +393,8 @@ impl<'s> Parser<'s> {
             }
             _ => {}
         }
-        if self.pos < self.end {
+        let is_global = name == "style" && self.words() == [Some("global"), None, None, None];
+        if self.pos < self.end && !is_global {
             self.report(
                 self.pos,
                 self.end,
@@ -449,15 +459,19 @@ impl<'s> Parser<'s> {
                 self.open(FrameKind::Element, NodeKind::Else, start, end);
                 return true;
             }
+            _ if is_global => {
+                self.ast.global_span.get_or_insert(span(start, self.end));
+                FrameKind::GlobalStyle
+            }
             _ => FrameKind::Style,
         };
         self.frames.push(Frame {
             kind,
             node: None,
-            last_child: if kind == FrameKind::Style {
-                self.last_style
-            } else {
-                None
+            last_child: match kind {
+                FrameKind::Style => self.last_style,
+                FrameKind::GlobalStyle => self.last_global,
+                _ => None,
             },
         });
         true
@@ -512,6 +526,66 @@ impl<'s> Parser<'s> {
             name,
             path,
         });
+        true
+    }
+
+    /// Reads the rest of `@pages name from "directory"`.
+    fn pages_directive(&mut self, line: &Line) -> bool {
+        self.set_leaf(line, "`@pages`");
+        let [Some(name), Some("from"), Some(quoted), None] = self.words() else {
+            return self.pages_form(line);
+        };
+        let path = quoted.strip_prefix('"').and_then(|p| p.strip_suffix('"'));
+        let Some(directory) = path.filter(|_| is_value_name(name)) else {
+            return self.pages_form(line);
+        };
+        if !is_source_path(directory, "")
+            || !(directory == "pages" || directory.starts_with("pages/"))
+        {
+            self.report(
+                self.end - 1 - directory.len(),
+                self.end - 1,
+                "invalid directory",
+            )
+            .help("name a directory in `pages`, such as `pages/blog`, without a `/` at the end");
+            return false;
+        }
+        self.ast.listings.push(Listing {
+            span: span(line.content, self.end),
+            name,
+            directory,
+        });
+        true
+    }
+
+    fn pages_form(&mut self, line: &Line) -> bool {
+        self.report(
+            line.content,
+            self.end,
+            "expected `@pages name from \"directory\"`",
+        )
+        .help("for example `@pages posts from \"pages/blog\"`");
+        false
+    }
+
+    /// Reads the rest of `@markdown "path"`.
+    fn markdown_directive(&mut self, line: &Line) -> bool {
+        self.set_leaf(line, "`@markdown`");
+        let path = match self.words() {
+            [Some(quoted), None, None, None] => {
+                quoted.strip_prefix('"').and_then(|p| p.strip_suffix('"'))
+            }
+            _ => None,
+        };
+        let Some(path) = path else {
+            self.report(line.content, self.end, "expected `@markdown \"path\"`")
+                .help("for example `@markdown \"text/about.md\"`");
+            return false;
+        };
+        if !self.check_path(self.end - 1 - path.len(), path, "Markdown", ".md") {
+            return false;
+        }
+        self.push(NodeKind::Markdown { path }, line.content, self.end);
         true
     }
 
@@ -1038,10 +1112,12 @@ impl<'s> Parser<'s> {
         let Some(frame) = self.frames.last_mut() else {
             return id;
         };
-        let (parent, in_style) = (frame.node, frame.kind == FrameKind::Style);
+        let (parent, kind) = (frame.node, frame.kind);
         let previous = frame.last_child.replace(id);
-        if in_style {
-            self.last_style = Some(id);
+        match kind {
+            FrameKind::Style => self.last_style = Some(id),
+            FrameKind::GlobalStyle => self.last_global = Some(id),
+            _ => {}
         }
         if let Some(previous) = previous {
             if let Some(node) = self.node_mut(previous) {
@@ -1051,10 +1127,12 @@ impl<'s> Parser<'s> {
             if let Some(node) = self.node_mut(parent) {
                 node.first_child = Some(id);
             }
-        } else if in_style {
-            self.ast.first_style = Some(id);
         } else {
-            self.ast.first_body = Some(id);
+            match kind {
+                FrameKind::Style => self.ast.first_style = Some(id),
+                FrameKind::GlobalStyle => self.ast.first_global = Some(id),
+                _ => self.ast.first_body = Some(id),
+            }
         }
         id
     }
@@ -1169,15 +1247,6 @@ impl<'s> Parser<'s> {
         self.report(self.pos, end, message)
     }
 
-    pub(crate) fn phase_2(
-        &mut self,
-        start: usize,
-        end: usize,
-        what: impl std::fmt::Display,
-    ) -> Report<'_> {
-        self.report(start, end, format!("{what} in Phase 2"))
-    }
-
     pub(crate) fn unclosed_string(&mut self, open: usize) {
         self.report(open, open + 1, "unclosed string")
             .help("end it with `\"` on the same line");
@@ -1226,7 +1295,8 @@ fn is_value_path(path: &str) -> bool {
 
 /// Whether `path` is a relative path with this extension that cannot lead out
 /// of the directory it is joined to, on any platform.
-fn is_source_path(path: &str, extension: &str) -> bool {
+#[must_use]
+pub fn is_source_path(path: &str, extension: &str) -> bool {
     path.ends_with(extension)
         && path.split('/').all(|part| {
             !part.is_empty()
