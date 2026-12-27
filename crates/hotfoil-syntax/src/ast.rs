@@ -12,6 +12,7 @@ pub struct Ast<'s> {
     pub(crate) first_body: Option<NodeId>,
     pub(crate) first_style: Option<NodeId>,
     pub(crate) first_global: Option<NodeId>,
+    pub(crate) first_head: Option<NodeId>,
     /// The `@page` block, if there is one.
     pub page: Option<Page<'s>>,
     /// Every `@theme` entry, in source order.
@@ -28,6 +29,8 @@ pub struct Ast<'s> {
     pub fonts: Vec<Font<'s>>,
     /// The first `@style global` directive, if there is one.
     pub global_span: Option<Span>,
+    /// The `@head` directive, if there is one.
+    pub head_span: Option<Span>,
     /// Every `@props` entry, in source order.
     pub props: Vec<Prop<'s>>,
     /// The `@props` directive itself, if there is one.
@@ -41,6 +44,12 @@ impl<'s> Ast<'s> {
     #[must_use]
     pub fn body(&self) -> Children<'_, 's> {
         self.siblings(self.first_body)
+    }
+
+    /// What is directly in `@head`, in source order.
+    #[must_use]
+    pub fn head(&self) -> Children<'_, 's> {
+        self.siblings(self.first_head)
     }
 
     /// The top-level rules of every `@style global` block, joined in source
@@ -112,7 +121,8 @@ pub struct Node<'s> {
     pub(crate) next: Option<NodeId>,
 }
 
-/// The kinds of node. The last two appear in styles, the rest in the body.
+/// The kinds of node. The last two appear in styles, the rest in the
+/// body or in `@head`.
 #[derive(Clone, Copy, Debug)]
 pub enum NodeKind<'s> {
     /// An element. Its children are its inline text, then its block.

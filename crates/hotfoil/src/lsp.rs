@@ -20,8 +20,9 @@ const MAX_MESSAGE: usize = 32 * 1024 * 1024;
 /// How long to wait for the next key before checking.
 const QUIET: Duration = Duration::from_millis(30);
 
-const DIRECTIVES: [(&str, &str); 13] = [
+const DIRECTIVES: [(&str, &str); 14] = [
     ("page", "The title, description and language of a page"),
+    ("head", "An icon, and what other sites show about the page"),
     ("use", "Include a component"),
     ("props", "What a component takes"),
     ("slot", "Where the content of a call goes"),

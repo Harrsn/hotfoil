@@ -2,6 +2,7 @@
 //! what only shows once components and loops are filled in.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use hotfoil_syntax::{
     Attr, Call, Children, Diagnostic, Element, Font, MAX_DEPTH, Node, NodeKind, Part, PropType,
@@ -42,9 +43,12 @@ pub(crate) fn page(site: &Site<'_>, page: Index, components: &[usize]) -> Result
         cost: 0,
         images: Images::default(),
         in_picture: false,
+        head: String::new(),
+        in_head: false,
+        written: HashSet::new(),
         failure: None,
     };
-    let styles_at = writer.document(page, components);
+    let (head_at, styles_at) = writer.document(page, components);
     if let Some(failure) = writer.failure {
         return Err(failure);
     }
@@ -58,6 +62,10 @@ pub(crate) fn page(site: &Site<'_>, page: Index, components: &[usize]) -> Result
         } else {
             html.insert_str(styles_at, &format!("{STYLE}{styles}</style>"));
         }
+    }
+    // Last, because it comes before the styles.
+    if !writer.head.is_empty() {
+        html.insert_str(head_at, &writer.head);
     }
     let mut assets = writer.images.used;
     if site.assets.is_some() {
@@ -103,6 +111,12 @@ struct Writer<'a, 's> {
     images: Images,
     /// Whether a `picture` from the source is open.
     in_picture: bool,
+    /// The tags from `@head`. While one is being written, this is the rest of
+    /// the page instead.
+    head: String,
+    in_head: bool,
+    /// Every tag in `head`, so that a component used twice adds them once.
+    written: HashSet<String>,
     failure: Option<Failure>,
 }
 
@@ -185,8 +199,9 @@ impl Found<'_, '_> {
 }
 
 impl<'a, 's> Writer<'a, 's> {
-    /// Returns where the styles start, or would if there were any.
-    fn document(&mut self, page: Index, components: &[usize]) -> usize {
+    /// Returns where the tags from `@head` go, and where the styles start or
+    /// would if there were any.
+    fn document(&mut self, page: Index, components: &[usize]) -> (usize, usize) {
         let site = self.site;
         let head = match page {
             Index::Foil(i) => {
@@ -209,7 +224,7 @@ impl<'a, 's> Writer<'a, 's> {
                     lang: get("lang").unwrap_or("en"),
                 }
             }
-            Index::Data(_) => return 0,
+            Index::Data(_) => return (0, 0),
         };
         self.out.push_str("<!doctype html><html lang=\"");
         escape::attribute(&mut self.out, head.lang);
@@ -224,6 +239,7 @@ impl<'a, 's> Writer<'a, 's> {
             escape::attribute(&mut self.out, description);
             self.out.push_str("\">");
         }
+        let head_at = self.out.len();
         let own = match page {
             Index::Foil(i) => Some(i),
             _ => None,
@@ -246,13 +262,27 @@ impl<'a, 's> Writer<'a, 's> {
         match page {
             Index::Foil(i) => {
                 let scope = Scope::new(i, &[], None);
+                self.head(&scope);
                 self.nodes(site.files[i].file.ast.body(), &scope);
             }
             Index::Markdown(i) => self.markdown_page(i),
             Index::Data(_) => {}
         }
         self.out.push_str("</body></html>");
-        styles_at
+        (head_at, styles_at)
+    }
+
+    /// Writes the `@head` of a file, with the values it has there.
+    fn head(&mut self, scope: &Scope<'_, 's>) {
+        let ast = &self.files[scope.file].file.ast;
+        if ast.head_span.is_none() {
+            return;
+        }
+        std::mem::swap(&mut self.out, &mut self.head);
+        self.in_head = true;
+        self.nodes(ast.head(), scope);
+        self.in_head = false;
+        std::mem::swap(&mut self.out, &mut self.head);
     }
 
     /// The parser made sure that this needs no escaping.
@@ -353,6 +383,7 @@ impl<'a, 's> Writer<'a, 's> {
             }
         }
         let scope = Scope::new(layout, &values, Some(Content::Markdown(file)));
+        self.head(&scope);
         self.nodes(site.files[layout].file.ast.body(), &scope);
     }
 
@@ -370,7 +401,7 @@ impl<'a, 's> Writer<'a, 's> {
     }
 
     fn check_size(&mut self, scope: &Scope<'_, 's>, span: Span) {
-        if self.out.len() + self.cost > MAX_PAGE_BYTES {
+        if self.out.len() + self.head.len() + self.cost > MAX_PAGE_BYTES {
             let limit = MAX_PAGE_BYTES / (1024 * 1024);
             self.fail(
                 scope,
@@ -599,6 +630,7 @@ impl<'a, 's> Writer<'a, 's> {
         let has_content = caller.file.ast.children(node).next().is_some();
         let content = has_content.then_some(Content::Children(node, scope));
         let inner = Scope::new(target, &values, content);
+        self.head(&inner);
         self.nodes(ast.body(), &inner);
     }
 
@@ -661,9 +693,17 @@ impl<'a, 's> Writer<'a, 's> {
         if tag == "img" && self.site.assets.is_some() {
             return self.image(node, element, scope);
         }
+        let start = self.out.len();
         self.open_tag(tag);
         self.attributes(element, None, scope);
         self.out.push('>');
+        if self.in_head {
+            let tag = self.out[start..].to_owned();
+            self.cost += tag.len();
+            if !self.written.insert(tag) {
+                self.out.truncate(start);
+            }
+        }
         if !VOID.contains(&tag) {
             let ast = &self.files[scope.file].file.ast;
             let was_in_picture = self.in_picture;

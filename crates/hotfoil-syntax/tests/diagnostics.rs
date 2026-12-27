@@ -306,7 +306,7 @@ fn directives() {
         ),
         (
             "@media",
-            "1:1: unknown directive `@media` | the directives are `@data`, `@else`, `@font`, `@for`, `@if`, `@markdown`, `@page`, `@pages`, `@props`, `@slot`, `@style`, `@theme`, `@use`",
+            "1:1: unknown directive `@media` | the directives are `@data`, `@else`, `@font`, `@for`, `@head`, `@if`, `@markdown`, `@page`, `@pages`, `@props`, `@slot`, `@style`, `@theme`, `@use`",
         ),
         (
             "main\n  @style\n    a\n      b: c",
@@ -596,7 +596,7 @@ fn page_and_theme() {
         ),
         (
             "@page\n  title: x\n  author: y",
-            "3:3: unknown `@page` key `author` | the keys are `title`, `description` and `lang`",
+            "3:3: unknown `@page` key `author` | the keys are `title`, `description` and `lang`; anything else goes in `@head`",
         ),
         (
             "@page\n  title: x\n  title: y",

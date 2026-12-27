@@ -19,9 +19,9 @@ pub const MAX_DEPTH: usize = 256;
 /// first few, and finding the line of each one costs a scan of the file.
 pub const MAX_DIAGNOSTICS: usize = 100;
 
-const DIRECTIVES: [&str; 13] = [
-    "data", "else", "font", "for", "if", "markdown", "page", "pages", "props", "slot", "style",
-    "theme", "use",
+const DIRECTIVES: [&str; 14] = [
+    "data", "else", "font", "for", "head", "if", "markdown", "page", "pages", "props", "slot",
+    "style", "theme", "use",
 ];
 /// The directives that are part of the markup.
 const INNER_DIRECTIVES: [&str; 5] = ["else", "for", "if", "markdown", "slot"];
@@ -61,6 +61,7 @@ pub(crate) enum FrameKind {
     Root,
     Element,
     Page,
+    Head,
     Theme,
     Props,
     Style,
@@ -432,6 +433,14 @@ impl<'s> Parser<'s> {
                 }
                 self.ast.props_span = Some(span(start, end));
                 FrameKind::Props
+            }
+            "head" => {
+                if self.ast.head_span.is_some() {
+                    self.report(start, end, "a file can have only one `@head`");
+                    return false;
+                }
+                self.ast.head_span = Some(span(start, end));
+                FrameKind::Head
             }
             "slot" => {
                 if self.ast.slot_span.is_some() {
@@ -833,7 +842,9 @@ impl<'s> Parser<'s> {
             let report = self.report(start, end, format!("unknown `@page` key `{key}`"));
             match tags::closest(key, &PAGE_KEYS) {
                 Some(close) => report.help(format!("did you mean `{close}`?")),
-                None => report.help("the keys are `title`, `description` and `lang`"),
+                None => report.help(
+                    "the keys are `title`, `description` and `lang`; anything else goes in `@head`",
+                ),
             }
             return true;
         }
@@ -1191,6 +1202,7 @@ impl<'s> Parser<'s> {
             match kind {
                 FrameKind::Style => self.ast.first_style = Some(id),
                 FrameKind::GlobalStyle => self.ast.first_global = Some(id),
+                FrameKind::Head => self.ast.first_head = Some(id),
                 _ => self.ast.first_body = Some(id),
             }
         }
