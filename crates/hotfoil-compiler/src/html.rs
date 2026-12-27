@@ -749,6 +749,21 @@ impl<'a, 's> Writer<'a, 's> {
         }
         let is_sized = width.is_some() && height.is_some();
         let Some((url, image)) = found else {
+            if !is_sized
+                && let Some((src, span)) = &src
+                && !src.is_empty()
+                && !src.starts_with('/')
+                && !src.contains(':')
+            {
+                let message = format!("`{src}` depends on the address of the page");
+                self.fail(scope, *span, message);
+                if let Some(failure) = &mut self.failure {
+                    failure.diagnostic.help = Some(format!(
+                        "start it with `/`, so that `/{src}` is `public/{src}`"
+                    ));
+                }
+                return;
+            }
             if !is_sized && src.is_some() {
                 self.fail(
                     scope,

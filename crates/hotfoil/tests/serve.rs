@@ -81,7 +81,10 @@ fn problems_are_reported_before_serving() {
         assert_eq!(output.status.code(), Some(1));
         String::from_utf8(output.stderr).unwrap()
     };
-    assert!(error(&["serve"]).starts_with("error: cannot read dist: "));
+    assert_eq!(
+        error(&["serve"]).trim_end(),
+        "error: there is no dist; write a site there with `hotfoil build`"
+    );
     fs::create_dir(dir.join("dist")).unwrap();
     assert!(error(&["serve"]).starts_with("error: dist is empty; "));
     let config = ["serve", "--config", "server.toml"];

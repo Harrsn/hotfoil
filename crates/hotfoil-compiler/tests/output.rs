@@ -192,6 +192,36 @@ fn head(source: &str) -> String {
 }
 
 #[test]
+fn text_without_quotes_is_not_lost() {
+    let help = |word: &str| {
+        format!("put text in double quotes; for an attribute without a value, write `{word}=\"\"`")
+    };
+    check(&[
+        (
+            "p hello there",
+            &format!("1:3: `hello` is not a flag | {}", help("hello")),
+        ),
+        (
+            "a.b href=/x more",
+            &format!("1:13: `more` is not a flag | {}", help("more")),
+        ),
+        (
+            "a href",
+            &format!("1:3: `href` is not a flag | {}", help("href")),
+        ),
+    ]);
+    for source in [
+        "input disabled required",
+        "video controls muted",
+        "img src=/a width=1 height=1 alt",
+        "p data-x aria-busy",
+        "my-tag open sesame",
+    ] {
+        assert_eq!(problems(source), [""; 0], "{source}");
+    }
+}
+
+#[test]
 fn attributes_that_would_run_scripts() {
     let html = "write the document as a page of its own, and use `src`";
     let script = "scripts are not supported yet";
@@ -217,7 +247,12 @@ fn attributes_that_would_run_scripts() {
             &format!("1:8: `srcdoc` cannot be used | {html}"),
         ),
     ]);
-    for source in ["p on", "p on-x=1", "p data-onclick=1", "p content=onclick"] {
+    for source in [
+        "p on=x",
+        "p on-x=1",
+        "p data-onclick=1",
+        "p content=onclick",
+    ] {
         assert_eq!(problems(source), [""; 0]);
     }
 }
@@ -323,7 +358,7 @@ fn javascript_urls() {
         "p title=javascript:x",
         "a href=/javascript:x",
         "a href=javascript",
-        "a href",
+        "a href=\"\"",
     ] {
         assert_eq!(problems(source), [""; 0]);
     }

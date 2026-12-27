@@ -61,7 +61,12 @@ impl Assets {
             None => {
                 let mut names: Vec<_> = self.images.keys().map(String::as_str).collect();
                 names.sort_unstable();
-                let help = closest(path, &names).map(|close| format!("did you mean `{close}`?"));
+                let help = match path.strip_prefix("/public/") {
+                    Some(path) => Some(format!(
+                        "`public` is not part of the address, so write `/{path}`"
+                    )),
+                    None => closest(path, &names).map(|close| format!("did you mean `{close}`?")),
+                };
                 Err((format!("there is no image `public{path}`"), help))
             }
         }

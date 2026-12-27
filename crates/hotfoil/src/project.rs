@@ -174,7 +174,10 @@ impl Builder {
         let mut problems = Vec::new();
         let paths = page_paths(&self.root, &mut problems);
         if paths.is_empty() && problems.is_empty() {
-            problems.push(other(format!("error: no pages in {}", self.root.display())));
+            problems.push(other(format!(
+                "error: no pages in {}; write an index.foil there",
+                self.root.display()
+            )));
         }
         check_addresses(&paths, &mut problems);
 

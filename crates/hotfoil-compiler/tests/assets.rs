@@ -197,6 +197,14 @@ fn problems_with_images() {
     for (source, expected) in [
         ("img src=/x.png", "3:5: there is no image `public/x.png`"),
         (
+            "img src=/public/x.png",
+            "3:5: there is no image `public/public/x.png` | `public` is not part of the address, so write `/x.png`",
+        ),
+        (
+            "img src=x.png",
+            "3:5: `x.png` depends on the address of the page | start it with `/`, so that `/x.png` is `public/x.png`",
+        ),
+        (
             "img src=/bad.png",
             "3:5: cannot use `public/bad.png`: it is damaged",
         ),
@@ -210,7 +218,6 @@ fn problems_with_images() {
         ),
         ("img src=https://a.b/c.png", &format!("3:1: {unknown}")),
         ("img src=//a.b/c.png width=3", &format!("3:1: {unknown}")),
-        ("img src=a.png", &format!("3:1: {unknown}")),
     ] {
         let source = format!("@page\n  title: T\n{source}\n");
         assert_eq!(problems(&[("a.foil", &source)]), [expected], "{source}");

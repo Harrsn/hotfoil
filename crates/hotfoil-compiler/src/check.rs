@@ -19,6 +19,45 @@ pub(crate) const VOID: [&str; 13] = [
     "wbr",
 ];
 
+/// Attributes that can be there without a value. Any other word on its own is
+/// far more likely to be text that lacks its quotes, which would not show up
+/// on the page.
+const FLAGS: [&str; 33] = [
+    "allowfullscreen",
+    "alt",
+    "async",
+    "autofocus",
+    "autoplay",
+    "checked",
+    "contenteditable",
+    "controls",
+    "crossorigin",
+    "default",
+    "defer",
+    "disabled",
+    "download",
+    "formnovalidate",
+    "hidden",
+    "inert",
+    "ismap",
+    "itemscope",
+    "loop",
+    "multiple",
+    "muted",
+    "nomodule",
+    "novalidate",
+    "open",
+    "playsinline",
+    "popover",
+    "readonly",
+    "required",
+    "reversed",
+    "selected",
+    "spellcheck",
+    "translate",
+    "value",
+];
+
 /// Attributes that a browser navigates to or loads.
 const URL_ATTRIBUTES: [&str; 5] = ["action", "data", "formaction", "href", "src"];
 
@@ -332,6 +371,8 @@ impl<'a, 's> Checker<'a, 's> {
                 .report(node.span, format!("`{tag}` cannot have content"))
                 .help("HTML has no closing tag for it; put the content next to it");
         }
+        // A sentence is one mistake, however many words it has.
+        let mut has_text_as_flags = false;
         for attr in self.file.ast.attrs(element) {
             if let Some(help) = runs_scripts(attr.name) {
                 let start = attr.span.start;
@@ -341,6 +382,21 @@ impl<'a, 's> Checker<'a, 's> {
                     .help(help);
             }
             let Some(value) = attr.value else {
+                // Those with a `-` are the author's own, and so is everything
+                // on a custom element.
+                let is_flag = attr.name.contains('-')
+                    || tag.contains('-')
+                    || runs_scripts(attr.name).is_some()
+                    || FLAGS.contains(&attr.name);
+                if !is_flag && !has_text_as_flags {
+                    has_text_as_flags = true;
+                    let name = attr.name;
+                    self.report
+                        .report(attr.span, format!("`{name}` is not a flag"))
+                        .help(format!(
+                            "put text in double quotes; for an attribute without a value, write `{name}=\"\"`"
+                        ));
+                }
                 continue;
             };
             if is_url_attribute(attr.name) {
