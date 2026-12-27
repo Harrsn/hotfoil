@@ -1,0 +1,20 @@
+name: Audit
+
+# Looks for known vulnerabilities in the dependencies.
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths: ["**/Cargo.lock", .github/workflows/audit.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo install cargo-audit@0.23.0 --locked
+      - run: cargo audit

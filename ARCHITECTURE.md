@@ -110,3 +110,6 @@ These are targets, not measurements. The first two rows have benchmarks: see [`b
 - All text and attribute output is escaped. There is no raw HTML, neither in `.foil` nor in Markdown.
 - `unsafe` is denied across the workspace. Lifting that needs an ADR and a benchmark.
 - What strangers can send is fuzzed: sources, images and deploy manifests. The targets are in `fuzz/` and run every week.
+- What visitors send to forms and functions has a time limit, and all of it together a limit on memory.
+- Attributes that run scripts are errors, because a value in one would be code.
+- The [brief for a security review](docs/review/security.md) has the whole picture, with what is known to be missing.

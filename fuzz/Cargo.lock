@@ -397,7 +397,7 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "hotfoil-assets"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "blake3",
  "brotli",
@@ -409,7 +409,7 @@ dependencies = [
 
 [[package]]
 name = "hotfoil-compiler"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "hotfoil-syntax",
  "pulldown-cmark",
@@ -418,7 +418,7 @@ dependencies = [
 
 [[package]]
 name = "hotfoil-deploy"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "aws-lc-rs",
  "blake3",
@@ -439,7 +439,7 @@ dependencies = [
 
 [[package]]
 name = "hotfoil-syntax"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "image"

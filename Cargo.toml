@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 edition = "2024"
 rust-version = "1.91"
 license = "MIT OR Apache-2.0"
@@ -11,12 +11,12 @@ repository = "https://github.com/Harrsn/hotfoil"
 authors = ["Harrison Korodi"]
 
 [workspace.dependencies]
-hotfoil-syntax = { path = "crates/hotfoil-syntax", version = "0.0.1" }
-hotfoil-compiler = { path = "crates/hotfoil-compiler", version = "0.0.1" }
-hotfoil-assets = { path = "crates/hotfoil-assets", version = "0.0.1" }
-hotfoil-dynamic = { path = "crates/hotfoil-dynamic", version = "0.0.1" }
-hotfoil-deploy = { path = "crates/hotfoil-deploy", version = "0.0.1" }
-hotfoil-server = { path = "crates/hotfoil-server", version = "0.0.1" }
+hotfoil-syntax = { path = "crates/hotfoil-syntax", version = "0.1.0-alpha.1" }
+hotfoil-compiler = { path = "crates/hotfoil-compiler", version = "0.1.0-alpha.1" }
+hotfoil-assets = { path = "crates/hotfoil-assets", version = "0.1.0-alpha.1" }
+hotfoil-dynamic = { path = "crates/hotfoil-dynamic", version = "0.1.0-alpha.1" }
+hotfoil-deploy = { path = "crates/hotfoil-deploy", version = "0.1.0-alpha.1" }
+hotfoil-server = { path = "crates/hotfoil-server", version = "0.1.0-alpha.1" }
 
 aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
 # `pure` leaves out the C and assembly versions, which need a C compiler.

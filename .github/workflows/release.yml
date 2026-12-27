@@ -1,7 +1,8 @@
 name: Release
 
-# A tag such as v0.1.0 makes a draft release with a binary for each system.
-# Someone has to publish it by hand.
+# A tag such as v0.1.0 makes a draft release with a binary for each system, and
+# what CHANGELOG.md says about it. Someone has to publish it by hand. Started by
+# hand, this only builds, and keeps the binaries with the run. See RELEASING.md.
 on:
   push:
     tags: ["v*"]
@@ -13,6 +14,8 @@ permissions:
 jobs:
   build:
     strategy:
+      # Often there is no Mac free for a while. That job can run again alone.
+      fail-fast: false
       matrix:
         include:
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
@@ -33,8 +36,14 @@ jobs:
           mkdir "$name"
           cp target/${{ matrix.target }}/release/hotfoil* "$name/" 2>/dev/null || true
           rm -f "$name"/*.d "$name"/*.pdb
-          cp README.md LICENSE* "$name/"
-          "$name/hotfoil" --version
+          cp CHANGELOG.md LICENSE* "$name/"
+          python3 .github/licenses.py ${{ matrix.target }} > "$name/THIRD-PARTY.txt"
+          version=$("$name/hotfoil" --version)
+          echo "$version"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$version" != "hotfoil ${GITHUB_REF_NAME#v}" ]; then
+            echo "the tag is $GITHUB_REF_NAME, but this is $version" >&2
+            exit 1
+          fi
           if [ "$RUNNER_OS" = Windows ]; then
             7z a "$name.zip" "$name"
           else
@@ -59,8 +68,14 @@ jobs:
           path: files
           merge-multiple: true
       - run: |
+          # The part of CHANGELOG.md between the heading of this version and the next.
+          awk -v heading="## ${GITHUB_REF_NAME#v}" '
+            /^## / { found = ($0 == heading); next }
+            found { print }' CHANGELOG.md > notes.md
+          test -s notes.md
           cd files && sha256sum hotfoil-* > SHA256SUMS && cat SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --draft --generate-notes ./*
+          case "$GITHUB_REF_NAME" in *-*) early=--prerelease ;; *) early= ;; esac
+          gh release create "$GITHUB_REF_NAME" --draft $early --title "HotFoil ${GITHUB_REF_NAME#v}" --notes-file ../notes.md ./*
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

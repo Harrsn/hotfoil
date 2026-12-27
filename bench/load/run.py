@@ -7,12 +7,14 @@
 Runs rounds of HTTP/2 over TLS, HTTP/1.1 with a new connection for every
 request, and HTTP/1.1 with connections that stay open. The sites are loaded
 again in the middle of each round. Any response other than 200, any failed
-request, or memory that keeps growing is a failure.
+request, or memory or open files that keep growing are a failure. README.md says
+how to run it for 24 hours.
 """
 
 import argparse
 import json
 import pathlib
+import platform
 import signal
 import subprocess
 import sys
@@ -27,6 +29,18 @@ def memory(pid):
     """Resident memory in KB."""
     status = pathlib.Path(f"/proc/{pid}/status").read_text()
     return int(status.split("VmRSS:")[1].split()[0])
+
+
+def open_files(pid):
+    return len(list(pathlib.Path(f"/proc/{pid}/fd").iterdir()))
+
+
+def machine():
+    """What someone needs to know to compare the result with their own."""
+    cpu = pathlib.Path("/proc/cpuinfo").read_text()
+    names = [line.split(":")[1].strip() for line in cpu.splitlines() if line.startswith("model name")]
+    ram = int(pathlib.Path("/proc/meminfo").read_text().split()[1]) / 1024 / 1024
+    return f"{len(names) or '?'} cores ({names[0] if names else platform.machine()}), {ram:.0f} GB, Linux {platform.release()}"
 
 
 def main():
@@ -71,7 +85,10 @@ root = "site"
         ("h1 new", ["--disable-keepalive", f"http://127.0.0.1:{HTTP}/about"]),
         ("h1 open", [f"http://127.0.0.1:{HTTP}/about"]),
     ]
-    requests, bad, samples = 0, 0, []
+    version = subprocess.run([options.hotfoil, "--version"], check=True, capture_output=True, text=True).stdout.strip()
+    print(f"{version} on {machine()}, from {time.strftime('%Y-%m-%d %H:%M')}", flush=True)
+    requests, bad, samples, files = 0, 0, [], []
+    started = time.time()
     end = time.time() + options.minutes * 60
     try:
         while time.time() < end or not samples:
@@ -91,26 +108,33 @@ root = "site"
                 failed = sum(statuses.values()) + sum(errors.values())
                 requests += good + failed
                 bad += failed
+                if server.poll() is not None:
+                    sys.exit("the server is gone")
                 samples.append(memory(server.pid))
+                files.append(open_files(server.pid))
                 percentiles = result["latencyPercentiles"]
                 print(f"{name:8} {result['summary']['requestsPerSec']:9.0f}/s  "
                       f"p50 {percentiles['p50'] * 1000:6.2f} ms  p99 {percentiles['p99'] * 1000:6.2f} ms  "
-                      f"{samples[-1] / 1024:6.1f} MB  {statuses or ''} {errors or ''}", flush=True)
-                if server.poll() is not None:
-                    sys.exit("the server is gone")
+                      f"{samples[-1] / 1024:6.1f} MB  {files[-1]:4} files  {statuses or ''} {errors or ''}", flush=True)
         server.terminate()
         code = server.wait(40)
     finally:
         if server.poll() is None:
             server.kill()
     # The first rounds fill buffers. After that it has to stay level.
-    settled = samples[len(samples) // 4:]
-    third = max(1, len(settled) // 3)
-    before, after = max(settled[:third]), max(settled[-third:])
-    print(f"{requests} requests, {bad} failed, exit code {code}, "
-          f"peak memory {before / 1024:.1f} MB early and {after / 1024:.1f} MB late")
-    if bad or code or after > before * 1.1 + 2048:
+    def early_and_late(values):
+        settled = values[len(values) // 4:]
+        third = max(1, len(settled) // 3)
+        return max(settled[:third]), max(settled[-third:])
+
+    before, after = early_and_late(samples)
+    files_before, files_after = early_and_late(files)
+    print(f"{(time.time() - started) / 3600:.1f} hours, {requests} requests, {bad} failed, exit code {code}, "
+          f"peak memory {before / 1024:.1f} MB early and {after / 1024:.1f} MB late, "
+          f"open files {files_before} early and {files_after} late")
+    if bad or code or after > before * 1.1 + 2048 or files_after > files_before + options.connections:
         sys.exit("failed")
+    print("passed")
 
 
 main()
