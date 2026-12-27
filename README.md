@@ -40,7 +40,7 @@ You need [rustup](https://rustup.rs). It installs the pinned toolchain on first 
 git clone https://github.com/Harrsn/hotfoil
 cd hotfoil
 cargo test --workspace
-cargo install --path crates/hotfoil
+cargo install --path crates/hotfoil --locked
 ```
 
 ## Use it
