@@ -17,6 +17,8 @@ def cargo(*arguments):
     return subprocess.run(["cargo", *arguments], check=True, capture_output=True, encoding="utf-8").stdout
 
 
+# Windows would use an encoding that lacks some of the names, and other line ends.
+sys.stdout.reconfigure(encoding="utf-8", newline="\n")
 target = sys.argv[1]
 tree = cargo("tree", "--locked", "-p", "hotfoil", "-e", "normal", "--target", target, "--prefix", "none", "-f", "{p}")
 used = {tuple(line.split()[:2]) for line in tree.splitlines()}
