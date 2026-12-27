@@ -866,9 +866,35 @@ impl<'a, 's> Writer<'a, 's> {
         if is_url_attribute(attr.name) {
             self.url(value, attr.span, scope);
         } else {
+            if attr.name.eq_ignore_ascii_case("style") {
+                self.check_style(value, scope);
+            }
             self.attribute_value(value, attr.span, scope);
         }
         self.out.push('"');
+    }
+
+    /// Makes sure that a value in the middle of `style` stays the value of its
+    /// property. One that is the whole attribute is meant to be more.
+    fn check_style(&mut self, style: Str<'s>, scope: &Scope<'_, 's>) {
+        if style.single_value().is_some() {
+            return;
+        }
+        for part in style.parts() {
+            let Part::Value(path, span) = part else {
+                continue;
+            };
+            let Found::Text(text, _) = self.find(path, scope) else {
+                // Reported when it is written.
+                continue;
+            };
+            let ends = |c| matches!(c, ';' | '{' | '}' | '\\' | '"' | '\'');
+            let found = text.find(ends).or_else(|| text.find("/*"));
+            if let Some(c) = found.and_then(|at| text[at..].chars().next()) {
+                let message = format!("`{path}` contains `{c}`, which could end this style");
+                self.fail(scope, span, message);
+            }
+        }
     }
 
     /// Writes a URL into an attribute. Its text was checked before, but values

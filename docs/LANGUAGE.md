@@ -29,7 +29,7 @@ Tags, names and attribute names are ASCII. Attribute names ignore case when chec
 
 An element can have text and children; the text comes first. A line holding only a quoted string is a text node.
 
-These are errors: an unknown tag, a void element (`img`, `br`, `input` and so on) with content, a duplicate attribute, `class=` alongside `.class`, and `id=` alongside `#id`. `html`, `head`, `body`, `title`, `meta` and `base` are errors because the compiler writes them; [`@head`](#head-at-most-once) is for tags of your own. `script` and `style` are errors too: use `@style`, and scripts are not supported yet.
+These are errors: an unknown tag, a void element (`img`, `br`, `input` and so on) with content, a duplicate attribute, `class=` alongside `.class`, and `id=` alongside `#id`. `html`, `head`, `body`, `title`, `meta` and `base` are errors because the compiler writes them; [`@head`](#head-at-most-once) is for tags of your own. `script` and `style` are errors too: use `@style`, and scripts are not supported yet. The same goes for `onclick` and every other attribute that starts with `on`, and for `srcdoc`.
 
 ### Whitespace
 
@@ -262,6 +262,7 @@ Marks where content goes. An indented block below it is used when a call has non
 
 - A `bool` has no text. It can only be a whole attribute, as in `hidden={featured}`, which is written as a flag or left out.
 - A list or table has no text either.
+- In a `style` attribute, a value cannot contain `;`, `{`, `}`, `\`, quotes or `/*`, so that it cannot add styles of its own. A value that is the whole attribute can.
 - A whole URL, as in `href={link}`, has to be a `url`, or text from a data file. Any value can be part of one, as in `href="/coffee/{slug}"`.
 - To pass a prop on, its type has to match, except that a `string` also takes a `url` or `number`. Text from a data file can be passed as a `string` or a `url`. Lists and tables cannot be passed.
 
@@ -335,7 +336,7 @@ Output is fully determined, and the golden files in `crates/hotfoil-compiler/tes
 - Attributes are written `id`, then `class`, then the rest in source order, whether `id` and `class` come from shorthand or are written out. Values are always double-quoted. Flags are written bare. Void elements have no trailing slash.
 - Text escapes `&` and `<`. Attribute values escape `&`, `<` and `"`.
 - CSS is written as `selector{prop:value;prop:value}`. A semicolon separates a declaration from whatever follows it in the same block, and there is none before `}`. Selectors and values are otherwise unchanged.
-- `javascript:` URLs are an error in `href`, `src`, `action`, `formaction` and inline links.
+- `javascript:` URLs are an error in `href`, `src`, `action`, `formaction`, `data` and inline links.
 
 ## Grammar
 

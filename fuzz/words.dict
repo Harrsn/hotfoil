@@ -25,6 +25,7 @@
 "img src=/a.png"
 "a href="
 "java"
+"style=\"b:{a}\""
 "script:"
 "</style>"
 "<!--"

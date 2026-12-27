@@ -20,7 +20,7 @@ pub(crate) const VOID: [&str; 13] = [
 ];
 
 /// Attributes that a browser navigates to or loads.
-const URL_ATTRIBUTES: [&str; 4] = ["action", "formaction", "href", "src"];
+const URL_ATTRIBUTES: [&str; 5] = ["action", "data", "formaction", "href", "src"];
 
 pub(crate) fn is_url_attribute(name: &str) -> bool {
     URL_ATTRIBUTES
@@ -333,6 +333,13 @@ impl<'a, 's> Checker<'a, 's> {
                 .help("HTML has no closing tag for it; put the content next to it");
         }
         for attr in self.file.ast.attrs(element) {
+            if let Some(help) = runs_scripts(attr.name) {
+                let start = attr.span.start;
+                let span = Span::new(start, start + attr.name.len() as u32);
+                self.report
+                    .report(span, format!("`{}` cannot be used", attr.name))
+                    .help(help);
+            }
             let Some(value) = attr.value else {
                 continue;
             };
@@ -614,6 +621,21 @@ fn reserved(tag: &str) -> Option<&'static str> {
         "script" => Some("scripts are not supported yet"),
         _ => None,
     }
+}
+
+/// What to do instead of using the attribute `name`, if its value would run as
+/// a script or be read as a document. A value from a data file would then do
+/// more than show up as text.
+fn runs_scripts(name: &str) -> Option<&'static str> {
+    if name.eq_ignore_ascii_case("srcdoc") {
+        return Some("write the document as a page of its own, and use `src`");
+    }
+    // Browsers keep adding events, so there is no list of them.
+    let event = name
+        .get(2..)
+        .filter(|_| name[..2].eq_ignore_ascii_case("on"))?;
+    let is_event = !event.is_empty() && event.bytes().all(|b| b.is_ascii_alphabetic());
+    is_event.then_some("scripts are not supported yet")
 }
 
 /// The text up to the first value.
