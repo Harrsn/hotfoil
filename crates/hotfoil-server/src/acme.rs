@@ -79,6 +79,9 @@ pub(crate) async fn run(
     loop {
         let mut failed = false;
         let wanted = sites.borrow_and_update().clone();
+        // The server forgets the certificates of sites that are gone, so one
+        // that comes back has to start over here as well.
+        current.retain(|hosts, _| wanted.contains(hosts));
         // Those from before go into use first, even if they are due.
         for hosts in &wanted {
             if !current.contains_key(hosts)

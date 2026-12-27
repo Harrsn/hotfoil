@@ -383,7 +383,7 @@ where
 }
 
 /// Reads all of a body, or returns `None` if it is too large or cut off.
-pub(crate) async fn read_limited<B>(body: &mut B, limit: usize) -> Option<Bytes>
+async fn read_limited<B>(body: &mut B, limit: usize) -> Option<Bytes>
 where
     B: HttpBody<Data = Bytes> + Unpin,
 {

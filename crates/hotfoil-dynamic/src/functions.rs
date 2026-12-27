@@ -18,6 +18,7 @@ use hotfoil_server::{
     Dynamic, DynamicRequest, DynamicResponse, HeaderName, HeaderValue, StatusCode,
 };
 use hyper::header;
+use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 use wasmtime::{
     Config, Engine, InstancePre, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, Trap,
@@ -87,7 +88,7 @@ impl Runtime {
         config.epoch_interruption(true);
         let engine = Engine::new(&config)?;
         let mut linker = Linker::new(&engine);
-        p1::add_to_linker_sync(&mut linker, |state: &mut State| &mut state.wasi)?;
+        p1::add_to_linker_async(&mut linker, |state: &mut State| &mut state.wasi)?;
         let clock = engine.weak();
         std::thread::spawn(move || {
             // Ends with the last use of the runtime.
@@ -123,7 +124,10 @@ impl Runtime {
                 let Ok(_slot) = running.try_acquire() else {
                     return failed(StatusCode::SERVICE_UNAVAILABLE, "too many are running");
                 };
-                let work = move || run(&module, &config, &request);
+                // Not on a thread that serves, because a function that computes
+                // does not give way to others.
+                let handle = Handle::current();
+                let work = move || handle.block_on(run(&module, &config, &request));
                 match tokio::task::spawn_blocking(work).await {
                     Ok(response) => response,
                     Err(_) => failed(StatusCode::INTERNAL_SERVER_ERROR, "the runtime crashed"),
@@ -144,7 +148,7 @@ fn failed(status: StatusCode, reason: &str) -> DynamicResponse {
     response
 }
 
-fn run(
+async fn run(
     module: &InstancePre<State>,
     config: &FunctionConfig,
     request: &DynamicRequest,
@@ -176,10 +180,15 @@ fn run(
     let ticks = config.timeout.as_millis().div_ceil(TICK.as_millis());
     store.set_epoch_deadline(u64::try_from(ticks).unwrap_or(u64::MAX).max(1));
 
-    let result = module.instantiate(&mut store).and_then(|instance| {
+    let work = async {
+        let instance = module.instantiate_async(&mut store).await?;
         let start = instance.get_typed_func::<(), ()>(&mut store, "_start")?;
-        start.call(&mut store, ())
-    });
+        start.call_async(&mut store, ()).await
+    };
+    // The deadline above stops one that computes, and this one that sleeps.
+    let result = tokio::time::timeout(config.timeout, work)
+        .await
+        .unwrap_or_else(|_| Err(Trap::Interrupt.into()));
     // Lets go of the pipes, so that they can be read.
     drop(store);
     let errors = String::from_utf8_lossy(&errors.contents())
@@ -235,8 +244,10 @@ fn environment(request: &DynamicRequest) -> Vec<(String, String)> {
         ("HOTFOIL_ORIGIN".to_owned(), request.origin.clone()),
     ];
     for name in request.headers.keys() {
-        // `Proxy` would become `HTTP_PROXY`, which means something else.
-        if name == "proxy" {
+        // `Proxy` would become `HTTP_PROXY`, which means something else. And
+        // `X_Forwarded_For` would look like `X-Forwarded-For`, which a server in
+        // front of this one may have checked.
+        if name == "proxy" || name.as_str().contains('_') {
             continue;
         }
         let values = request.headers.get_all(name).iter();

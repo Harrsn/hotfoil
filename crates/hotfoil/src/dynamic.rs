@@ -29,7 +29,7 @@ pub(crate) struct Function {
     #[serde(default = "enough_memory")]
     memory_mb: u16,
     #[serde(default = "one_megabyte")]
-    max_body_kb: u32,
+    pub(crate) max_body_kb: u32,
     #[serde(default)]
     env: BTreeMap<String, String>,
 }

@@ -1,6 +1,5 @@
 //! HTTP/3. Everything above the connection is the same as for the others.
 
-use std::convert::Infallible;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -8,7 +7,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use h3::error::Code;
+use h3::error::{Code, StreamError};
 use h3::server::RequestStream;
 use http_body_util::BodyExt;
 use hyper::body::{Buf, Bytes, Frame};
@@ -196,24 +195,24 @@ async fn respond(
     let _ = sender.finish().await;
 }
 
-/// The body of a request. An error looks like the end, and whoever needs the
-/// whole body checks its hash.
+/// The body of a request.
 struct Received(RequestStream<h3_quinn::RecvStream, Bytes>);
 
 impl hyper::body::Body for Received {
     type Data = Bytes;
-    type Error = Infallible;
+    type Error = StreamError;
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
         context: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+    ) -> Poll<Option<Result<Frame<Bytes>, StreamError>>> {
         Poll::Ready(match ready!(self.0.poll_recv_data(context)) {
             Ok(Some(mut data)) => {
                 let data = data.copy_to_bytes(data.remaining());
                 Some(Ok(Frame::data(data)))
             }
-            Ok(None) | Err(_) => None,
+            Ok(None) => None,
+            Err(error) => Some(Err(error)),
         })
     }
 }

@@ -16,6 +16,8 @@ use serde::Deserialize;
 
 use crate::dynamic;
 
+/// All bodies together can have twice as much in the server.
+const MAX_BODY_KB: u32 = 64 * 1024;
 const LETS_ENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
 
 #[derive(Debug, Deserialize)]
@@ -246,6 +248,12 @@ impl Site {
     fn check_dynamic(&self) -> Result<(), String> {
         let forms = self.forms.iter().map(|form| &form.path);
         let functions = self.functions.iter().map(|function| &function.path);
+        if let Some(function) = self.functions.iter().find(|f| f.max_body_kb > MAX_BODY_KB) {
+            return Err(format!(
+                "the function at `{}` has a `max_body_kb` over {MAX_BODY_KB}",
+                function.path
+            ));
+        }
         let mut paths = HashSet::new();
         for path in forms.chain(functions) {
             let valid = path.starts_with('/')
@@ -513,6 +521,12 @@ mod tests {
                     "{site}forms = [{{ path = \"/a\", then = \"/\", database = \"d\" }}]\nfunctions = [{{ path = \"/a\", module = \"m\" }}]"
                 ),
                 "`/a` belongs to two",
+            ),
+            (
+                &format!(
+                    "{site}functions = [{{ path = \"/a\", module = \"m\", max_body_kb = 65537 }}]"
+                ),
+                "the function at `/a` has a `max_body_kb` over 65536",
             ),
             (
                 "[[site]]\nhosts = [\"a.b\"]",
