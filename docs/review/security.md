@@ -45,7 +45,7 @@ In all, that is about 8,500 lines with their unit tests. There is no `unsafe` in
 
 ## What has been tested
 
-Unit and integration tests, with real sockets. Fuzzing of the compiler, the image parser and manifests, every week. ACME against Pebble, and HTTP/3 against quic-go and Chrome. A search for known vulnerabilities in the dependencies, every week. Nobody has fuzzed the HTTP path as a whole, or tried to get out of a function.
+Unit and integration tests, with real sockets. Fuzzing of the compiler, the image parser, manifests, and requests over HTTP/1.1 and HTTP/2, every week. ACME against Pebble, and HTTP/3 against quic-go and Chrome. A search for known vulnerabilities in the dependencies, every week. Nobody has fuzzed HTTP/3, TLS or accepted deploys, or tried to get out of a function.
 
 ## Questions we would like answered
 

@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.foil text
+# Requests, where every byte counts.
+fuzz/seeds/** -text

@@ -1,0 +1,5 @@
+GET / HTTP/1.1
+Host: www.a.test
+X-Forwarded-For: 192.0.2.1, ::1
+X-Forwarded-Proto: https
+
