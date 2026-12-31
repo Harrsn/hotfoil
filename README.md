@@ -118,7 +118,7 @@ hotfoil serve                   # shows dist/ as visitors would see it
 
 ## Before 1.0
 
-- A 24-hour load test, and a check of HTTP/3 in browsers on a public domain
+- A check of HTTP/3 in browsers on a public domain
 - More real sites, because the language can only be frozen after that
 - A frozen language with a compatibility promise
 - An external security review

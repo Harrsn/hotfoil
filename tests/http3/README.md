@@ -59,4 +59,4 @@
 - In step 5, all three show the page within 10 seconds, without an error.
 - `log.txt` has no line with `"level":"error"`, and no status of 500 or above.
 
-Write down the versions of the browsers and the date. If something fails, keep `log.txt`, and note the browser, the step and what it showed. The status in `ROADMAP.md` changes only once both this and the [24-hour load test](../../bench/load/README.md) have passed, because they share a line.
+Write down the versions of the browsers and the date. If something fails, keep `log.txt`, and note the browser, the step and what it showed. This shares a line in `ROADMAP.md` with the [24-hour load test](../../bench/load/README.md), which has passed, so that line can be ticked once this has too.

@@ -18,7 +18,7 @@ Result from December 2026, 1,000 posts and one list, 20 runs each, on the 4 core
 
 This is one small, text-only site. It says nothing about large ones, or about those with images or syntax highlighting. In a warm build, the old output is still there and has to be replaced.
 
-`bench/load/run.py` puts the production server under load over HTTP/2 with TLS and HTTP/1.1, and loads the sites again in the middle of each round. It fails if any request does, or if memory keeps growing. `--minutes 1440` is the exit test of Phase 4. So far it has run for 45 minutes, on 2 cores (Intel Xeon at 2.30 GHz) shared with the load generator: 176 million requests, none failed, and memory stayed at 19.5 MB.
+`bench/load/run.py` puts the production server under load over HTTP/2 with TLS and HTTP/1.1, and loads the sites again in the middle of each round. It fails if any request does, or if memory keeps growing. `--minutes 1440` is the exit test of Phase 4. Version 0.1.0-alpha.1 passed it on December 28, 2026. It has run for 1440 minutes, on 4 cores (Intel Core i5-6600T at 2.70 GHz) shared with the load generator: 4.49 billion requests, none failed, and memory stayed at 19.4 MB.
 
 Published comparisons of static site generators contradict each other, and content, versions and caching often differ between them. Ours follow these rules:
 
