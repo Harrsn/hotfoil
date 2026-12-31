@@ -852,21 +852,21 @@ where
 /// The host as the client wrote it. It can be in the target, as in HTTP/2, or
 /// in the header.
 fn host_of<B>(request: &Request<B>) -> Option<String> {
-    if let Some(authority) = request.uri().authority() {
-        return Some(authority.as_str().to_owned());
-    }
-    let mut hosts = request.headers().get_all(header::HOST).iter();
-    match (hosts.next(), hosts.next()) {
-        (Some(host), None) => {
-            let host = host.to_str().ok().filter(|host| !host.is_empty())?;
-            // Goes into redirects, so nothing but a host is let through.
-            let is_host = host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-._:[]".contains(&b));
-            is_host.then(|| host.to_owned())
-        }
-        _ => None,
-    }
+    let host = if let Some(authority) = request.uri().authority() {
+        authority.as_str()
+    } else {
+        let mut hosts = request.headers().get_all(header::HOST).iter();
+        let (Some(host), None) = (hosts.next(), hosts.next()) else {
+            return None;
+        };
+        host.to_str().ok()?
+    };
+    // Goes into redirects, so nothing but a host is let through. In a target,
+    // it could also have a user name in front, as in `a.example:x@b.example`.
+    let is_host = host
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-._:[]".contains(&b));
+    (is_host && !host.is_empty()).then(|| host.to_owned())
 }
 
 /// Splits `example.com:80` into the name and `:80`.
