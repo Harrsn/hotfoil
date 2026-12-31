@@ -11,38 +11,43 @@
 
 ## The steps
 
-1. Get the binary for Linux. `gh run list` shows the number of the run for the second command:
+1. Log in to the machine as root, and put the name and your email address into variables. Let's Encrypt gets the address.
 
    ```sh
-   gh run list --repo Harrsn/hotfoil --workflow release.yml --status success --limit 1
-   gh run download RUN --repo Harrsn/hotfoil --name hotfoil-x86_64-unknown-linux-musl
+   name=h3.example.com
+   email=you@example.com
    ```
 
-2. Copy it and the test site to the machine, from the root of this repository:
+2. Get the released binary, check it, and get the test site of the same version:
 
    ```sh
-   scp hotfoil-x86_64-unknown-linux-musl.tar.gz root@h3.example.com:
-   scp -r tests/http3/browser root@h3.example.com:
+   version=v0.1.0-alpha.1
+   file=hotfoil-x86_64-unknown-linux-musl
+   curl -fLO "https://github.com/Harrsn/hotfoil/releases/download/$version/$file.tar.gz"
+   curl -fLO "https://github.com/Harrsn/hotfoil/releases/download/$version/SHA256SUMS"
+   sha256sum --check --ignore-missing SHA256SUMS
+   tar xzf "$file.tar.gz"
+   install "$file/hotfoil" /usr/local/bin/
+   mkdir source
+   curl -fL "https://github.com/Harrsn/hotfoil/archive/refs/tags/$version.tar.gz" | tar xz -C source --strip-components=1
    ```
 
-3. On the machine, put the name and an email address into `server.toml`, and start the server:
+3. Start the server:
 
    ```sh
-   tar xzf hotfoil-x86_64-unknown-linux-musl.tar.gz
-   mv hotfoil-x86_64-unknown-linux-musl/hotfoil /usr/local/bin/
-   cd browser
-   nano server.toml
+   cd source/tests/http3/browser
+   sed -i "s/h3.example.com/$name/; s/you@example.com/$email/" server.toml
    hotfoil build .
    hotfoil serve --config server.toml | tee log.txt
    ```
 
-   Within a minute it says `certificate for h3.example.com is valid until …`.
+   Within a minute it says `certificate for h3.example.com is valid until …`, with your name.
 
 4. In each browser, open `https://h3.example.com/check.html`. The first time it says `h2`. Reload it up to five times, a few seconds apart, until it says "Everything used HTTP/3". Firefox and Safari can take longer than Chrome.
 
-   A browser that does not tell which version it used can still pass. Look for its requests in the log, in a second shell: `grep '"http":"3"' browser/log.txt`.
+   A browser that does not tell which version it used can still pass. Look for its requests in the log, in a second shell: `grep '"http":"3"' ~/source/tests/http3/browser/log.txt`.
 
-5. Block UDP on the machine, as many company networks do:
+5. In the second shell, block UDP, as many company networks do:
 
    ```sh
    iptables -I INPUT -p udp --dport 443 -j DROP
