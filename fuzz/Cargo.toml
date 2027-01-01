@@ -11,8 +11,10 @@ cargo-fuzz = true
 hotfoil-assets = { path = "../crates/hotfoil-assets" }
 hotfoil-compiler = { path = "../crates/hotfoil-compiler" }
 hotfoil-deploy = { path = "../crates/hotfoil-deploy" }
+hotfoil-server = { path = "../crates/hotfoil-server" }
 hotfoil-syntax = { path = "../crates/hotfoil-syntax" }
 libfuzzer-sys = "0.4"
+tokio = { version = "1.55", default-features = false, features = ["io-util", "net", "rt", "time"] }
 
 [[bin]]
 name = "site"
@@ -31,6 +33,13 @@ bench = false
 [[bin]]
 name = "manifest"
 path = "targets/manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "request"
+path = "targets/request.rs"
 test = false
 doc = false
 bench = false

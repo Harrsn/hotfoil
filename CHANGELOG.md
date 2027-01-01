@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Security:** a request that named a user in its target, such as `GET http://example.com:x@other.example/about/`, could be redirected to that other server. It is refused now. Browsers do not send such requests, so this mattered at most to a cache in front of HotFoil.
+- `hotfoil dev` says that `--port 0` picks a free port if its own is taken.
+
 ## 0.1.0-alpha.1
 
 The first release. It is alpha software: everything below is tested, but the language and the configuration can still change, and what changes will be listed here.

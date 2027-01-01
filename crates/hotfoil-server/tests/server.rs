@@ -906,3 +906,27 @@ fn certificates_leave_with_their_site() {
     server.handle.replace(vec![site("b.example")]).unwrap();
     assert!(!metrics().contains("host=\"a.example\"") && metrics().contains("host=\"b.example\""));
 }
+
+#[test]
+fn a_host_in_the_target_cannot_lead_elsewhere() {
+    let root = directory("host_in_the_target");
+    put(&root, "about/index.html", "about");
+    let server = start(vec![host(&["a.example", "www.a.example"], &root)]);
+    let ask = |target: &str| {
+        let request = format!("GET {target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+        exchange(connect(server.http), &request).0
+    };
+    // What is before the `@` is a user name, so this names evil.example.
+    for target in [
+        "http://a.example:x@evil.example/about/",
+        "http://www.a.example:80@evil.example/about",
+        "http://a.example@evil.example/about/",
+    ] {
+        let head = ask(target);
+        assert_eq!((status(&head), header(&head, "location")), ("400", None));
+    }
+    assert_eq!(
+        header(&ask("http://a.example:80/about/"), "location"),
+        Some("http://a.example:80/about")
+    );
+}

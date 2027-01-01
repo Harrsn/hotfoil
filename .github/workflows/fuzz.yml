@@ -1,7 +1,7 @@
 name: Fuzz
 
-# Feeds the parsers random input for a while, starting from what it learned
-# the last time.
+# Feeds the parsers and the server random input for a while, starting from what
+# it learned the last time.
 on:
   schedule:
     - cron: "17 4 * * 1"
@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [site, image, manifest]
+        target: [site, image, manifest, request]
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install nightly --profile minimal
@@ -30,7 +30,8 @@ jobs:
           restore-keys: corpus-${{ matrix.target }}-
       - name: Start from the examples
         run: |
-          mkdir -p fuzz/corpus/site fuzz/corpus/image fuzz/corpus/manifest
+          mkdir -p fuzz/corpus/site fuzz/corpus/image fuzz/corpus/manifest fuzz/corpus/request
+          cp fuzz/seeds/request/* fuzz/corpus/request/
           i=0
           find crates/*/tests examples -name '*.foil' | while read -r file; do
             i=$((i + 1)); cp "$file" "fuzz/corpus/site/example-$i"
@@ -38,7 +39,11 @@ jobs:
       - name: Fuzz
         run: |
           minutes=${{ github.event_name == 'pull_request' && 2 || 30 }}
-          dictionary=$([ ${{ matrix.target }} = site ] && echo -dict=fuzz/words.dict || true)
+          case ${{ matrix.target }} in
+            site) dictionary=-dict=fuzz/words.dict ;;
+            request) dictionary=-dict=fuzz/request.dict ;;
+            *) dictionary= ;;
+          esac
           cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=$((minutes * 60)) -max_len=6000 $dictionary
       - if: failure()
         uses: actions/upload-artifact@v6

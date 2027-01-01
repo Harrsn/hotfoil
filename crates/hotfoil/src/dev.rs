@@ -35,7 +35,7 @@ pub(crate) fn run(dir: &Path, port: u16) -> Result<(), String> {
         .map_err(|error| format!("error: cannot start: {error}"))?;
     runtime.block_on(async {
         let server = DevServer::bind(port, site).await.map_err(|error| {
-            format!("error: cannot listen on 127.0.0.1:{port}: {error}\n  = help: choose another port with `--port`")
+            format!("error: cannot listen on 127.0.0.1:{port}: {error}\n  = help: choose another port with `--port`, or let the system pick a free one with `--port 0`")
         })?;
         say(&format!(
             "Serving {} at http://{}/",

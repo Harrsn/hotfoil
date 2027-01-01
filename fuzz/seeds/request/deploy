@@ -1,0 +1,6 @@
+PUT /_hotfoil/deploy/files HTTP/1.1
+Host: b.test
+Authorization: HotFoil a:b:c:d
+Content-Length: 2
+
+{}

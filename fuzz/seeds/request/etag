@@ -1,0 +1,4 @@
+HEAD /about HTTP/1.1
+Host: a.test
+If-None-Match: W/"x", *
+

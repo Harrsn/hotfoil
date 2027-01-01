@@ -1,7 +1,7 @@
 # Making a release
 
 1. Set the version in `Cargo.toml`, in `[workspace.package]` and next to each `hotfoil-` crate below it. Run `cargo build`, which updates `Cargo.lock`.
-2. Add a part to `CHANGELOG.md` whose heading is the version, such as `## 0.1.0-alpha.1`. It becomes the text of the release.
+2. Add a part to `CHANGELOG.md` whose heading is the version, such as `## 0.1.0-alpha.1`, or rename `## Unreleased` to it. It becomes the text of the release.
 3. Merge that, and wait until CI and macOS are green on `main`.
 4. Try the build without a tag, and download the result:
 

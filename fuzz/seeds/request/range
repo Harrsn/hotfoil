@@ -1,0 +1,5 @@
+GET /data.bin HTTP/1.1
+Host: a.test
+Range: bytes=2-5
+If-Range: "x"
+
